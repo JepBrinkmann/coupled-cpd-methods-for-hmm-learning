@@ -1,0 +1,121 @@
+"""
+tests.sweep_channels
+--------------------
+Vary the number of observation channels N and plot the total HMM
+reconstruction error of the three CP methods (Uncoupled, Coupled,
+HardCoupled).
+
+Sweep values can be given two ways:
+  * explicitly,                  --N-values 1 2 3 4 5 8 10
+  * or as a range,               --N-min 1 --N-max 10 --num-points 10
+
+Each sweep value is run ``--n-trials`` (alias ``--runs``) times with
+different random seeds; the per-method aggregate is then plotted.
+
+Usage::
+
+    python -m tests.sweep_channels
+    python -m tests.sweep_channels --N-min 1 --N-max 10 --num-points 10 --runs 20
+    python -m tests.sweep_channels --N-values 1 2 3 4 5 --runs 20 --plot-style both
+
+Large run (log-spaced N from 2 to 200, 20 points, big m)::
+
+    python -m tests.sweep_channels --N-min 2 --N-max 200 --num-points 20 --scale log --runs 20 --m 100000
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import runpy
+
+runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
+
+from tests.common.sweep_common import (
+    configure_matplotlib, default_output_dir, resolve_sweep_values,
+    run_sweep, plot_sweep, print_sweep_table,
+)
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__)
+    g = p.add_argument_group("Sweep values (provide --N-values OR a range)")
+    g.add_argument("--N-values", type=int, nargs="+", default=None,
+                   help="Explicit list of N values. Overrides the range.")
+    g.add_argument("--N-min", type=int, default=1)
+    g.add_argument("--N-max", type=int, default=10)
+    g.add_argument("--num-points", type=int, default=7,
+                   help="Number of points to put on the x axis when using a "
+                        "range (default 7).")
+    g.add_argument("--scale", choices=["linear", "log"], default="linear",
+                   help="Spacing of the range (default linear for N).")
+    p.add_argument("--n-trials", "--runs", dest="n_trials",
+                   type=int, default=10,
+                   help="Number of random-seed trials per sweep value "
+                        "(default 10). Errors are aggregated across trials.")
+    p.add_argument("--K", type=int, default=4)
+    p.add_argument("--D", type=int, default=15)
+    p.add_argument("--m", type=int, default=20_000)
+    p.add_argument("--epsilon", type=float, default=0.1)
+    p.add_argument("--emission-spread", type=float, default=1.0)
+    p.add_argument("--max-iter", type=int, default=500)
+    p.add_argument("--tol", type=float, default=1e-15)
+    p.add_argument("--plot-style", choices=["band", "box", "both"],
+                   default="band",
+                   help="band = GP-style median + IQR + 10-90 band, "
+                        "box = box plots per method, both = side-by-side.")
+    p.add_argument("--no-plot", action="store_true")
+    p.add_argument("--no-progress", action="store_true",
+                   help="Disable the tqdm progress bar.")
+    p.add_argument("--output-dir", type=str, default=None)
+    return p.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+    configure_matplotlib()
+    out_dir = args.output_dir or default_output_dir("sweeps")
+    os.makedirs(out_dir, exist_ok=True)
+
+    N_values = resolve_sweep_values(
+        args.N_values, lo=args.N_min, hi=args.N_max,
+        n_points=args.num_points, scale=args.scale,
+        integer=True, param_name="N",
+    )
+
+    base_config = dict(
+        K=args.K,
+        D=args.D, N=N_values[0], m=args.m,
+        epsilon=args.epsilon, emission_spread=args.emission_spread,
+        max_iter=args.max_iter, tol=args.tol,
+    )
+
+    print(f"Sweeping N over {N_values} "
+          f"(K={args.K}, D={args.D}, m={args.m}, eps={args.epsilon}, "
+          f"spread={args.emission_spread}, n_trials={args.n_trials})")
+    values, summary = run_sweep(
+        sweep_name="N",
+        sweep_values=N_values,
+        n_trials=args.n_trials,
+        base_config=base_config,
+        override_param="N",
+        show_progress=not args.no_progress,
+    )
+    print()
+    print_sweep_table("N", values, summary)
+
+    if not args.no_plot:
+        plot_sweep(
+            values, summary,
+            xlabel="Number of observation channels  N",
+            title=(f"HMM reconstruction error vs N  "
+                   f"(K={args.K}, D={args.D}, m={args.m}, "
+                   f"runs={args.n_trials})"),
+            save_path=os.path.join(out_dir, "sweep_channels.png"),
+            log_x=False, log_y=True,
+            style=args.plot_style,
+        )
+
+
+if __name__ == "__main__":
+    main()

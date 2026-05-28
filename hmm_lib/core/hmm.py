@@ -1,0 +1,329 @@
+"""
+hmm_lib.core.hmm
+----------------
+HMM dataclass, random generation, and sequence sampling.
+
+A multivariate discrete HMM is defined by:
+    T  : (K, K)        column-stochastic transition matrix
+    O  : list of N     (D, K) column-stochastic emission matrices
+    pi : (K,)          stochastic initial distribution
+
+The model assumes a single hidden state sequence shared across all N
+data channels, with independent emissions per channel given the state.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _col_stochastic(M: np.ndarray) -> np.ndarray:
+    """Normalise each column of M to sum to 1 (L1 projection per column)."""
+    col_sums = M.sum(axis=0, keepdims=True)
+    col_sums = np.where(col_sums == 0, 1.0, col_sums)
+    return M / col_sums
+
+
+def _row_stochastic(v: np.ndarray) -> np.ndarray:
+    """Normalise a vector to sum to 1."""
+    s = v.sum()
+    return v / s if s > 0 else np.ones_like(v) / len(v)
+
+
+def _stationary(T: np.ndarray) -> np.ndarray:
+    """
+    Stationary distribution pi for column-stochastic T with dynamics pi = T @ pi.
+
+    Solves the linear system [T - I; 1^T] pi = [0; 1] in the least-squares sense.
+    """
+    K = T.shape[0]
+    A = np.vstack([T - np.eye(K), np.ones((1, K))])
+    b = np.zeros(K + 1)
+    b[-1] = 1.0
+    pi, _, _, _ = np.linalg.lstsq(A, b, rcond=None)
+    pi = np.maximum(pi, 0.0)
+    s = pi.sum()
+    if s < 1e-12:
+        return np.ones(K) / K
+    return pi / s
+
+
+# ---------------------------------------------------------------------------
+# HMM dataclass
+# ---------------------------------------------------------------------------
+
+@dataclass
+class HMM:
+    """
+    Multivariate discrete Hidden Markov Model.
+
+    Attributes
+    ----------
+    T  : np.ndarray, shape (K, K)
+        Column-stochastic transition matrix.  T[i, j] = P(x_{t+1}=i | x_t=j).
+    O  : list of np.ndarray, each (D, K)
+        Emission matrices, one per channel.  O[n][d, k] = P(y_t=d | x_t=k).
+    pi : np.ndarray, shape (K,)
+        Initial state distribution.
+    """
+
+    T:  np.ndarray
+    O:  List[np.ndarray]
+    pi: np.ndarray
+
+    # Derived / cached
+    _K: int = field(init=False, repr=False)
+    _D: int = field(init=False, repr=False)
+    _N: int = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self._K = self.T.shape[0]
+        self._D = self.O[0].shape[0]
+        self._N = len(self.O)
+        self._validate()
+
+    def _validate(self):
+        assert self.T.shape == (self._K, self._K), "T must be K×K"
+        assert np.allclose(self.T.sum(axis=0), 1, atol=1e-6), \
+            "T must be column-stochastic"
+        for n, On in enumerate(self.O):
+            assert On.shape == (self._D, self._K), \
+                f"O[{n}] must be D×K = {self._D}×{self._K}"
+            assert np.allclose(On.sum(axis=0), 1, atol=1e-6), \
+                f"O[{n}] must be column-stochastic"
+        assert self.pi.shape == (self._K,), "pi must be length K"
+        assert np.isclose(self.pi.sum(), 1, atol=1e-6), "pi must sum to 1"
+
+    # ------------------------------------------------------------------
+    # Properties
+    # ------------------------------------------------------------------
+
+    @property
+    def K(self) -> int:
+        return self._K
+
+    @property
+    def D(self) -> int:
+        return self._D
+
+    @property
+    def N(self) -> int:
+        return self._N
+
+    # ------------------------------------------------------------------
+    # Construction helpers
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def random(
+        cls,
+        K: int,
+        D: int,
+        N: int,
+        epsilon: float = 0.1,
+        emission_spread: float = 2.0,
+        rng: Optional[np.random.Generator] = None,
+    ) -> "HMM":
+        """
+        Generate a random multivariate HMM.
+
+        Parameters
+        ----------
+        K : int
+            Number of hidden states.
+        D : int
+            Number of discrete emission symbols.
+        N : int
+            Number of observation channels.
+        epsilon : float
+            Controls diagonal dominance of T.  T = psi(I_K + eps * U[0,1]).
+            Smaller epsilon → slower mixing / more self-transitions.
+        emission_spread : float
+            Controls separation between per-state emission means.
+            Higher → more distinct emission distributions.
+        rng : np.random.Generator, optional
+            Random number generator for reproducibility.
+        """
+        if rng is None:
+            rng = np.random.default_rng()
+
+        # Transition matrix: diagonally dominant
+        T_raw = np.eye(K) + epsilon * rng.uniform(0, 1, (K, K))
+        T = _col_stochastic(T_raw)
+
+        # Initial distribution: stationary of T
+        pi = _stationary(T)
+
+        # Emission matrices: identical Gaussian bumps per channel, then shuffle
+        # state columns independently (e.g. [0,1,2,3] -> [3,1,0,2]).
+        O_list = []
+        for _ in range(N):
+            O_raw = np.zeros((D, K))
+            for k in range(K):
+                center = int((k + 0.5) * D / K)
+                width = max(1.0, D / (K * emission_spread))
+                x = np.arange(D)
+                bump = np.exp(-0.5 * ((x - center) / width) ** 2)
+                O_raw[:, k] = bump
+            O = _col_stochastic(O_raw)
+            state_perm = rng.permutation(K)
+            O_list.append(O[:, state_perm])
+
+        return cls(T=T, O=O_list, pi=pi)
+
+    @classmethod
+    def from_matrices(
+        cls,
+        T: np.ndarray,
+        O: List[np.ndarray],
+        pi: Optional[np.ndarray] = None,
+    ) -> "HMM":
+        """
+        Construct an HMM from raw matrices, projecting to stochastic constraints.
+
+        If pi is None, it is computed as the stationary distribution of T.
+        """
+        T = _col_stochastic(np.abs(T))
+        O = [_col_stochastic(np.abs(On)) for On in O]
+        if pi is None:
+            pi = _stationary(T)
+        else:
+            pi = _row_stochastic(np.abs(pi))
+        return cls(T=T, O=O, pi=pi)
+
+    # ------------------------------------------------------------------
+    # Analytical JPT
+    # ------------------------------------------------------------------
+
+    def true_jpt(self, n: int = 0) -> np.ndarray:
+        """
+        Analytical joint probability tensor for channel n.
+
+        Returns the actual joint distribution
+
+            P[a, b, c] = P(y_{t-1}=a, y_t=b, y_{t+1}=c)
+                      = sum_k pi[k] * P(y_{t-1}=a | x_t=k)
+                                    * O[n][b, k]
+                                    * P(y_{t+1}=c | x_t=k),
+
+        so ``P.sum() == 1`` (up to floating-point noise) and the tensor is
+        directly comparable to an empirical JPT produced by ``make_jpt``.
+
+        Under the (assumed) stationary distribution pi we have T @ pi = pi
+        so the reverse-time factor simplifies to
+
+            A_correct[a, k] = (O[n] diag(pi) T^T)[a, k],
+
+        whose columns sum to ``pi[k]``.  The decomposition is therefore a
+        proper lambda-weighted CPD with lambda = pi absorbed into the
+        first factor.
+        """
+        On = self.O[n]
+        D, K = self.D, self.K
+
+        A_correct = On @ np.diag(self.pi) @ self.T.T   # (D, K)
+        B = On                                         # (D, K)
+        C = On @ self.T                                # (D, K)
+
+        P = np.zeros((D, D, D))
+        for k in range(K):
+            P += np.einsum("i,j,l->ijl", A_correct[:, k], B[:, k], C[:, k])
+        return P
+
+    def __repr__(self) -> str:
+        return (
+            f"HMM(K={self.K}, D={self.D}, N={self.N}, "
+            f"gap={1 - np.sort(np.abs(np.linalg.eigvals(self.T)))[-2]:.4f})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Sampling
+# ---------------------------------------------------------------------------
+
+def sample_hmm(
+    hmm: HMM,
+    m: int,
+    rng: Optional[np.random.Generator] = None,
+) -> List[np.ndarray]:
+    """
+    Sample a length-m observation sequence from a multivariate HMM.
+
+    Parameters
+    ----------
+    hmm : HMM
+    m   : int
+        Sequence length.
+    rng : np.random.Generator, optional
+
+    Returns
+    -------
+    data : list of N np.ndarray, each shape (m,)
+        data[n][t] is the discrete observation (integer in [0, D-1])
+        at time t for channel n.
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    K, D, N = hmm.K, hmm.D, hmm.N
+
+    # Sample hidden state sequence
+    states = np.empty(m, dtype=int)
+    states[0] = rng.choice(K, p=hmm.pi)
+    for t in range(1, m):
+        states[t] = rng.choice(K, p=hmm.T[:, states[t - 1]])
+
+    # Sample observations per channel
+    data = []
+    for n in range(N):
+        obs = np.empty(m, dtype=int)
+        for t in range(m):
+            obs[t] = rng.choice(D, p=hmm.O[n][:, states[t]])
+        data.append(obs)
+
+    return data
+
+
+def sample_hmm_fast(
+    hmm: HMM,
+    m: int,
+    rng: Optional[np.random.Generator] = None,
+) -> List[np.ndarray]:
+    """
+    Vectorised sampler — much faster than sample_hmm for large m.
+    Uses cumulative sum trick to avoid per-step Python loops.
+    """
+    if rng is None:
+        rng = np.random.default_rng()
+
+    K, D, N = hmm.K, hmm.D, hmm.N
+
+    # Build cumulative transition and emission matrices
+    T_cum = np.cumsum(hmm.T, axis=0)       # (K, K)
+    pi_cum = np.cumsum(hmm.pi)              # (K,)
+
+    # Sample states
+    states = np.empty(m, dtype=np.int32)
+    u = rng.random(m)
+    states[0] = np.searchsorted(pi_cum, u[0])
+    for t in range(1, m):
+        states[t] = np.searchsorted(T_cum[:, states[t - 1]], u[t])
+
+    # Sample observations
+    data = []
+    for n in range(N):
+        O_cum = np.cumsum(hmm.O[n], axis=0)   # (D, K)
+        u_obs = rng.random(m)
+        obs = np.array([
+            np.searchsorted(O_cum[:, states[t]], u_obs[t])
+            for t in range(m)
+        ], dtype=np.int32)
+        data.append(obs)
+
+    return data
