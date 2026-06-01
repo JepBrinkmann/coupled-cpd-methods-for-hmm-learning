@@ -1,7 +1,12 @@
 """
 hmm_lib.solvers.hard_coupled_nnls
 ---------------------------------
-Hard-coupled BCD with column-wise NNLS for the shared T update.
+Hard-coupled BCD with column-wise NNLS for the T update.
+
+Bug fix vs original:
+  - Removed erroneous per-column pi-unscaling of C_stack.
+    C_stack from compute_C_stack already ≈ O T; dividing by pi
+    was based on the wrong assumption that Form-1 A was used.
 """
 
 from __future__ import annotations
@@ -20,14 +25,13 @@ from hmm_lib.solvers.hard_coupled_base import (
 
 class HardCoupledNNLS(HardCoupledBCDBase):
     """
-    Same BCD structure as ``HardCoupledCPD``, but each column of T is updated
-    by non-negative least squares:
+    Hard-coupled BCD with NNLS T update.
 
-        min_{T[:,j] >= 0}  || O_stack @ T[:,j] - C_stack[:,j] ||_2
+    Each column of T is solved as:
+        min_{t >= 0}  || O_stack t - c_j ||_2
 
-    followed by column normalisation to the simplex.  Non-negativity is enforced
-    inside the solve rather than by clipping after a pinv step, which avoids
-    dead-state collapse when ``O_stack`` is ill-conditioned.
+    Non-negativity is enforced inside the solver, avoiding the clipping
+    artifacts that can occur with pinv when O_stack is ill-conditioned.
     """
 
     def __init__(
@@ -43,29 +47,32 @@ class HardCoupledNNLS(HardCoupledBCDBase):
         init_epsilon: float = 0.1,
         lambda_T: float = 0.0,
         min_col_sum: float = 1e-8,
+        momentum_beta: float = 0.0,
+        o_passes: int = 2,
     ):
         super().__init__(
             K=K, max_iter=max_iter, tol=tol, simplex_proj=simplex_proj,
             rng=rng, verbose=verbose, warm_start=warm_start,
             init=init, init_epsilon=init_epsilon,
             lambda_T=lambda_T, min_col_sum=min_col_sum,
+            momentum_beta=momentum_beta, o_passes=o_passes,
         )
 
     def _update_T_coupled(
         self,
         O: List[np.ndarray],
         P3: List[np.ndarray],
-        T_prev: np.ndarray,
+        T_cur: np.ndarray,
         pi: np.ndarray,
         K: int,
         N: int,
     ) -> np.ndarray:
-        O_stack, C_stack = compute_C_stack(O, P3, T_prev, pi, N)
-        C_unscaled = C_stack / np.where(pi > 1e-15, pi, 1.0)[None, :]
+        # C_stack ≈ O T  (no unscaling needed)
+        O_stack, C_stack = compute_C_stack(O, P3, T_cur, pi, N)
 
         T_nnls = np.zeros((K, K))
         for j in range(K):
-            T_nnls[:, j], _ = nnls(O_stack, C_unscaled[:, j])
+            T_nnls[:, j], _ = nnls(O_stack, C_stack[:, j])
 
         if self.lambda_T > 0.0:
             w = self.lambda_T / (1.0 + self.lambda_T)

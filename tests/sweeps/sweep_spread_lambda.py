@@ -51,13 +51,13 @@ def parse_args() -> argparse.Namespace:
         help="λ_T values for HardCoupled curves "
              f"(default: {list(DEFAULT_LAMBDA_T_VALUES)}).",
     )
-    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=8)
+    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=20)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--D", type=int, default=30)
     p.add_argument("--N", type=int, default=5)
-    p.add_argument("--m", type=int, default=100_000)
+    p.add_argument("--m", type=int, default=250_000)
     p.add_argument("--epsilon", type=float, default=0.1)
-    p.add_argument("--max-iter", type=int, default=500)
+    p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--plot-style", choices=["band", "box", "both"], default="band")
     p.add_argument("--no-plot", action="store_true")
@@ -109,7 +109,7 @@ def main() -> None:
         plot_sweep(
             values, summary,
             xlabel="Emission spread  (concentration; smaller = more overlap)",
-            title=(f"Uncoupled / Coupled / HardCoupled λ_T vs spread  "
+            title=(f"Uncoupled / Coupled / Structured / HardCoupled λ_T vs spread  "
                    f"(m={args.m}, runs={args.n_trials})"),
             save_path=os.path.join(out_dir, "sweep_spread_lambda.png"),
             log_x=False, log_y=True,

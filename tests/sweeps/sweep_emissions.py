@@ -49,15 +49,15 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--scale", choices=["linear", "log"], default="log",
                    help="Spacing of the range (default log for D).")
     p.add_argument("--n-trials", "--runs", dest="n_trials",
-                   type=int, default=10,
+                   type=int, default=20,
                    help="Number of random-seed trials per sweep value "
-                        "(default 10). Errors are aggregated across trials.")
+                        "(default 20). Errors are aggregated across trials.")
     p.add_argument("--K", type=int, default=4)
-    p.add_argument("--N", type=int, default=3)
-    p.add_argument("--m", type=int, default=20_000)
+    p.add_argument("--N", type=int, default=5)
+    p.add_argument("--m", type=int, default=250_000)
     p.add_argument("--epsilon", type=float, default=0.1)
-    p.add_argument("--emission-spread", type=float, default=1.0)
-    p.add_argument("--max-iter", type=int, default=500)
+    p.add_argument("--emission-spread", type=float, default=2.0)
+    p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--plot-style", choices=["band", "box", "both"],
                    default="band",

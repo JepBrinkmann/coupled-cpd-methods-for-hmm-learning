@@ -1,7 +1,11 @@
 """
 hmm_lib.solvers.hard_coupled
 -----------------------------
-Hard-Constrained Block Coordinate Descent (pinv T update + optional λ_T shrinkage).
+Hard-Constrained BCD: pinv T update + optional Tikhonov + Nesterov momentum.
+
+Bug fixes vs original:
+  - Removed erroneous unscale_T_from_ls call (C_stack already ≈ O T,
+    no pi-scaling to undo when using Form-2 A).
 """
 
 from __future__ import annotations
@@ -13,15 +17,18 @@ import numpy as np
 from hmm_lib.solvers.hard_coupled_base import (
     HardCoupledBCDBase,
     compute_C_stack,
-    unscale_T_from_ls,
     project_col_stochastic,
 )
 
 
 class HardCoupledCPD(HardCoupledBCDBase):
     """
-    Standard hard-coupled BCD: closed-form ``pinv(O) @ C`` for T, optional
-    Tikhonov shrinkage toward ``I_K`` via ``lambda_T``.
+    Standard hard-coupled BCD.
+
+    T update: closed-form pinv(O_stack) @ C_stack.
+    C_stack already approximates O T under Form-2 ALS, so no pi-unscaling.
+    Optional Tikhonov shrinkage toward I_K via lambda_T.
+    Optional Nesterov momentum via momentum_beta.
     """
 
     def __init__(
@@ -37,29 +44,34 @@ class HardCoupledCPD(HardCoupledBCDBase):
         init_epsilon: float = 0.1,
         lambda_T: float = 0.0,
         min_col_sum: float = 1e-8,
+        momentum_beta: float = 0.0,
+        o_passes: int = 2,
     ):
         super().__init__(
             K=K, max_iter=max_iter, tol=tol, simplex_proj=simplex_proj,
             rng=rng, verbose=verbose, warm_start=warm_start,
             init=init, init_epsilon=init_epsilon,
             lambda_T=lambda_T, min_col_sum=min_col_sum,
+            momentum_beta=momentum_beta, o_passes=o_passes,
         )
 
     def _update_T_coupled(
         self,
         O: List[np.ndarray],
         P3: List[np.ndarray],
-        T_prev: np.ndarray,
+        T_cur: np.ndarray,
         pi: np.ndarray,
         K: int,
         N: int,
     ) -> np.ndarray:
-        O_stack, C_stack = compute_C_stack(O, P3, T_prev, pi, N)
-        T_raw = np.linalg.pinv(O_stack) @ C_stack
-        T_unscaled = unscale_T_from_ls(T_raw, pi)
+        # C_stack ≈ O T  (no pi scaling; Form-2 ALS gives this directly)
+        O_stack, C_stack = compute_C_stack(O, P3, T_cur, pi, N)
+
+        # Solve O_stack T ≈ C_stack  =>  T ≈ pinv(O_stack) C_stack
+        T_new = np.linalg.pinv(O_stack) @ C_stack   # (K, K)
 
         if self.lambda_T > 0.0:
             w = self.lambda_T / (1.0 + self.lambda_T)
-            T_unscaled = (1.0 - w) * T_unscaled + w * np.eye(K)
+            T_new = (1.0 - w) * T_new + w * np.eye(K)
 
-        return project_col_stochastic(T_unscaled, simplex_proj=self.simplex_proj)
+        return project_col_stochastic(T_new, simplex_proj=self.simplex_proj)

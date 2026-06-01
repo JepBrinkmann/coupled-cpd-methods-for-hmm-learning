@@ -40,15 +40,15 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--num-points", type=int, default=12)
     g.add_argument("--scale", choices=["linear", "log"], default="log",
                      help="Log spacing skips 0; use --lambda-values 0 ... for zero.")
-    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=10)
+    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=20)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--D", type=int, default=30)
     p.add_argument("--N", type=int, default=5)
-    p.add_argument("--m", type=int, default=100_000)
+    p.add_argument("--m", type=int, default=250_000)
     p.add_argument("--epsilon", type=float, default=0.1)
-    p.add_argument("--emission-spread", type=float, default=1.0,
-                   help="Fixed hard-regime spread (default 1.0).")
-    p.add_argument("--max-iter", type=int, default=500)
+    p.add_argument("--emission-spread", type=float, default=2.0,
+                   help="Fixed hard-regime spread (default 2.0).")
+    p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--plot-style", choices=["band", "box", "both"], default="band")
     p.add_argument("--no-plot", action="store_true")

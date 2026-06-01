@@ -55,13 +55,35 @@ python tests/demos/test_pipeline.py --emission-spread 1.0 --hard-lambda-T 0.1
 
 ## Analysis
 
+**JPT vs samples** — empirical vs true JPT error vs `m` (script:
+`tests/analysis/jpt_vs_samples.py`):
+
+```bash
+python -m tests.analysis.jpt_vs_samples
+python -m tests.analysis.jpt_vs_samples --D-values 10 30 50 --m-max 1000000 --num-points 15
+```
+
+Writes `tests/output/analysis/jpt_vs_samples.png`.
+
+**Multi-seed benchmark:**
+
 ```bash
 python -m tests.analysis.benchmark_many_seeds --n-trials 1000
-python -m tests.analysis.jpt_vs_samples
 ```
 
 HardCoupled defaults to **cold start** in all sweeps (no Coupled warm-start).
 
-Run scripts from the repository root (`~/Desktop/Thesis`). Direct paths such as
-`python tests/demos/test_pipeline.py` and `python -m tests.sweeps.sweep_states`
-both work; each script bootstraps `sys.path` via `tests/_bootstrap.py`.
+Run scripts from the repository root. Direct paths and `python -m ...` both
+work via `tests/_bootstrap.py`.
+
+## Overnight batch (~9 hours)
+
+```bash
+bash tests/run_overnight.sh
+# or detached:
+nohup bash tests/run_overnight.sh >> tests/output/overnight/nohup.log 2>&1 &
+```
+
+Runs all **Large run** recipes from sweep/analysis docstrings (see
+`tests/run_overnight.sh`). Defaults: `RUNS=15`, `JPT_M_MAX=1e8`,
+`EMISSION_SPREAD=2.0` (except spread-axis sweeps).

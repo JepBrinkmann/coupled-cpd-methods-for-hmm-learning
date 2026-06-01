@@ -98,7 +98,7 @@ import matplotlib.pyplot as plt
 
 from hmm_lib import HMM, sample_hmm, make_jpt
 from hmm_lib.core.hmm import sample_hmm_fast
-from hmm_lib.solvers import UncoupledCPD, CoupledCPD, HardCoupledCPD, BaumWelch
+from hmm_lib.solvers import UncoupledCPD, CoupledCPD, HardCoupledCPD, StructuredHardCoupledCPD, BaumWelch
 from hmm_lib.utils import (
     hmm_error,
     jpt_error,
@@ -136,7 +136,7 @@ def _plot_path(plot_dir, name):
 
 def _convergence_histories(results):
     """||T - T_prev||_F per iteration for CPD solvers (exclude BaumWelch)."""
-    cpd_methods = {"Uncoupled", "Coupled", "HardCoupled"}
+    cpd_methods = {"Uncoupled", "Coupled", "HardCoupled", "StructuredHardCoupled"}
     return {
         name: res.T_delta_history
         for name, res in results.items()
@@ -146,7 +146,7 @@ def _convergence_histories(results):
 
 def _jpt_loss_histories(results):
     """sum_n ||P^(n) - P_est^(n)||_F per iteration for CPD solvers."""
-    cpd_methods = {"Uncoupled", "Coupled", "HardCoupled"}
+    cpd_methods = {"Uncoupled", "Coupled", "HardCoupled", "StructuredHardCoupled"}
     return {
         name: res.loss_history
         for name, res in results.items()
@@ -184,7 +184,7 @@ def _align_for_evaluation(result, hmm, label: str):
 
 def _build_eval_results(results_fit, hmm):
     """Raw solver outputs -> evaluation copies (GT emission-aligned)."""
-    eval_methods = {"Uncoupled", "Coupled", "HardCoupled", "BaumWelch"}
+    eval_methods = {"Uncoupled", "Coupled", "HardCoupled", "StructuredHardCoupled", "BaumWelch"}
     results_eval = {}
     for name, res in results_fit.items():
         if name in eval_methods:
@@ -207,7 +207,8 @@ def run_demo(
     hard_lambda_T=0.0,
     hard_init="random",
     hard_init_epsilon=0.1,
-    hard_warm_start=True,
+    perm_method=None,
+    structured_align_signal="T",
 ):
     global _MATPLOTLIB_BACKEND
     if show_plots and _MATPLOTLIB_BACKEND is None:
@@ -303,16 +304,33 @@ def run_demo(
     solver_h = HardCoupledCPD(
         K=K, max_iter=500,
         rng=np.random.default_rng(seed), verbose=False,
-        warm_start=r_c if hard_warm_start else None,
+        warm_start=None,
         init=hard_init, init_epsilon=hard_init_epsilon,
         lambda_T=hard_lambda_T,
     )
     r_h = solver_h.fit(jpts)
     results_fit["HardCoupled"] = r_h
-    ws = "Coupled warm-start" if hard_warm_start else "cold start"
     print(f"    Time: {r_h.elapsed_s:.2f}s, iters: {r_h.n_iter}  "
-          f"({ws}, init={hard_init} eps={hard_init_epsilon} "
+          f"(cold start, init={hard_init} eps={hard_init_epsilon} "
           f"lambda_T={hard_lambda_T})")
+
+    print("\n  [StructuredHardCoupledCPD]")
+    if perm_method is None:
+        perm_method = "brute" if K <= 6 else "hungarian"
+    solver_sh = StructuredHardCoupledCPD(
+        K=K, max_iter=500,
+        rng=np.random.default_rng(seed), verbose=False,
+        warm_start=None,
+        init=hard_init, init_epsilon=hard_init_epsilon,
+        lambda_T=0.0,
+        perm_method=perm_method,
+        align_signal=structured_align_signal,
+    )
+    r_sh = solver_sh.fit(jpts)
+    results_fit["StructuredHardCoupled"] = r_sh
+    print(f"    Time: {r_sh.elapsed_s:.2f}s, iters: {r_sh.n_iter}  "
+          f"(cold start, init={hard_init} eps={hard_init_epsilon} "
+          f"lambda_T=0, align={structured_align_signal}, perm={perm_method})")
 
     print("\n  [BaumWelch]")
     if m_baum_welch is not None and m_baum_welch <= 0:
@@ -465,9 +483,9 @@ def _parse_cli_args() -> "argparse.Namespace":
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--D", type=int, default=30)
     p.add_argument("--N", type=int, default=5)
-    p.add_argument("-m", "--m", type=int, default=250_000,
+    p.add_argument("-m", "--m", type=int, default=1_000_000,
                    help="Number of observations per channel for JPT / CPD.")
-    p.add_argument("--m-baum-welch", type=int, default=50_000,
+    p.add_argument("--m-baum-welch", type=int, default=0,
                    help="Cap BaumWelch sample length (0 = skip BaumWelch).")
     p.add_argument("--epsilon", type=float, default=0.1)
     p.add_argument("--emission-spread", type=float, default=2.0,
@@ -478,18 +496,25 @@ def _parse_cli_args() -> "argparse.Namespace":
                    help="Save plots to disk instead of opening windows.")
     p.add_argument("--hard-lambda-T", type=float, default=0.0,
                    dest="hard_lambda_T",
-                   help="Tikhonov shrinkage of HardCoupled's T toward I_K (λ_T). "
-                        "Use 1e-3 to 1e-1 to stabilise at low "
-                        "emission_spread.  Default 0 (no regularisation).")
-    p.add_argument("--hard-cold-start", action="store_true",
-                   help="Disable Coupled warm-start for HardCoupled (cold init).")
+                   help="Tikhonov shrinkage toward I_K (λ_T) for HardCoupled and "
+                        "StructuredHardCoupled.  Default 0 (no regularisation).")
     p.add_argument("--hard-init",
                    choices=["identity_perturbed", "random"],
                    default="random",
-                   help="HardCoupled T/O init when not warm-started.  Default random.")
+                   help="Hard-coupled T/O cold-start init.  Default random.")
     p.add_argument("--hard-init-epsilon", type=float, default=0.1,
-                   help="Identity-perturbation strength for HardCoupled's "
+                   help="Identity-perturbation strength for hard-coupled "
                         "T init (default 0.1).")
+    p.add_argument("--structured-align-signal",
+                   choices=["T", "pi"], default="T",
+                   dest="structured_align_signal",
+                   help="StructuredHardCoupled cross-channel permutation "
+                        "signal: per-channel T ('T') or stationary pi ('pi').")
+    p.add_argument("--perm-method",
+                   choices=["brute", "hungarian"], default=None,
+                   dest="perm_method",
+                   help="Internal cross-channel permutation search "
+                        "(default: brute for K<=6, hungarian otherwise).")
     return p.parse_args()
 
 
@@ -504,5 +529,6 @@ if __name__ == "__main__":
         hard_lambda_T=cli.hard_lambda_T,
         hard_init=cli.hard_init,
         hard_init_epsilon=cli.hard_init_epsilon,
-        hard_warm_start=not cli.hard_cold_start,
+        perm_method=cli.perm_method,
+        structured_align_signal=cli.structured_align_signal,
     )

@@ -1,9 +1,9 @@
 """
 tests.analysis.benchmark_many_seeds
 --------------------------
-Run many independent trials of the three CP-based solvers (Uncoupled,
-Coupled, HardCoupled) and report the distribution of the total HMM
-reconstruction error.
+Run many independent trials of the four CP-based solvers (Uncoupled,
+Coupled, HardCoupled, StructuredHardCoupled) and report the distribution
+of the total HMM reconstruction error.
 
 Two modes (toggle via ``same_seed``):
 
@@ -40,7 +40,10 @@ import numpy as np
 from tqdm.auto import tqdm
 
 from tests.common.sweep_common import (
-    CP_METHODS, configure_matplotlib, default_output_dir,
+    CP_METHODS, SWEEP_DEFAULT_D, SWEEP_DEFAULT_EMISSION_SPREAD,
+    SWEEP_DEFAULT_M, SWEEP_DEFAULT_MAX_ITER, SWEEP_DEFAULT_N,
+    SWEEP_DEFAULT_EPSILON, SWEEP_DEFAULT_TOL,
+    configure_matplotlib, cp_method_palette, default_output_dir,
     make_problem, trial_errors,
 )
 
@@ -53,13 +56,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=42,
                    help="Base seed (used directly if --same-seed, else as offset).")
     p.add_argument("--K", type=int, default=4)
-    p.add_argument("--D", type=int, default=15)
-    p.add_argument("--N", type=int, default=3)
-    p.add_argument("--m", type=int, default=20_000)
-    p.add_argument("--epsilon", type=float, default=0.1)
-    p.add_argument("--emission-spread", type=float, default=1.0)
-    p.add_argument("--max-iter", type=int, default=500)
-    p.add_argument("--tol", type=float, default=1e-15)
+    p.add_argument("--D", type=int, default=SWEEP_DEFAULT_D)
+    p.add_argument("--N", type=int, default=SWEEP_DEFAULT_N)
+    p.add_argument("--m", type=int, default=SWEEP_DEFAULT_M)
+    p.add_argument("--epsilon", type=float, default=SWEEP_DEFAULT_EPSILON)
+    p.add_argument("--emission-spread", type=float, default=SWEEP_DEFAULT_EMISSION_SPREAD)
+    p.add_argument("--max-iter", type=int, default=SWEEP_DEFAULT_MAX_ITER)
+    p.add_argument("--tol", type=float, default=SWEEP_DEFAULT_TOL)
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
@@ -131,13 +134,9 @@ def plot(args, errors, save_path: str | None) -> None:
     import matplotlib.pyplot as plt
     from matplotlib.gridspec import GridSpec
 
-    palette = {
-        "Uncoupled":   "#1f77b4",
-        "Coupled":     "#d62728",
-        "HardCoupled": "#2ca02c",
-    }
+    palette = cp_method_palette()
 
-    # Layout: box plot on the left (1/3 width), three stacked histograms
+    # Layout: box plot on the left (1/3 width), stacked histograms per method
     # on the right (2/3 width), sharing an x-axis so the bins line up.
     # constrained_layout copes with gridspec + sharex; tight_layout doesn't.
     fig = plt.figure(figsize=(15, 6), constrained_layout=True)
