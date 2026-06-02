@@ -14,6 +14,17 @@ tests/
 
 ## Standard CP sweeps
 
+Run from the **repository root** (`~/Desktop/Thesis`). Use **dots** in the module
+path, not slashes:
+
+```bash
+# correct
+python -m tests.sweeps.sweep_samples --m-min 10000 --m-max 10000000 --num-points 20 --runs 20
+
+# also works (direct script)
+python tests/sweeps/sweep_samples.py --m-min 10000 --m-max 10000000 --num-points 20 --runs 20
+```
+
 ```bash
 python -m tests.sweeps.sweep_states
 python -m tests.sweeps.sweep_emissions
@@ -84,6 +95,8 @@ bash tests/run_overnight.sh
 nohup bash tests/run_overnight.sh >> tests/output/overnight/nohup.log 2>&1 &
 ```
 
-Runs all **Large run** recipes from sweep/analysis docstrings (see
-`tests/run_overnight.sh`). Defaults: `RUNS=15`, `JPT_M_MAX=1e8`,
-`EMISSION_SPREAD=2.0` (except spread-axis sweeps).
+Runs all **Large run** sweep recipes (see `tests/run_overnight.sh`).
+Defaults: `RUNS=20`, `M=250000`, `EMISSION_SPREAD=2.0` (except spread-axis sweeps).
+
+Analysis scripts (`jpt_vs_samples`, `benchmark_many_seeds`) are **not** included;
+run those separately if needed.

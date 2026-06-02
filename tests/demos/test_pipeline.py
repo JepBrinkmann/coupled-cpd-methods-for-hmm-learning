@@ -9,6 +9,7 @@ and generates diagnostic plots.
 Usage:
     python tests/demos/test_pipeline.py --save
     python tests/demos/test_pipeline.py --emission-spread 1.0 --hard-lambda-T 0.1
+    python tests/demos/test_pipeline.py --save --hard-warm-start
 
 Plot windows use QtAgg (via PyQt6). Install dependencies with pip install -r requirements.txt.
 If no GUI backend is available, plots are saved to tests/output/ and opened with
@@ -207,8 +208,9 @@ def run_demo(
     hard_lambda_T=0.0,
     hard_init="random",
     hard_init_epsilon=0.1,
+    hard_warm_start=False,
     perm_method=None,
-    structured_align_signal="T",
+    align_signal="T",
 ):
     global _MATPLOTLIB_BACKEND
     if show_plots and _MATPLOTLIB_BACKEND is None:
@@ -301,36 +303,39 @@ def run_demo(
     print(f"    Time: {r_c.elapsed_s:.2f}s, iters: {r_c.n_iter}")
 
     print("\n  [HardCoupledCPD]")
+    if perm_method is None:
+        perm_method = "brute" if K <= 6 else "hungarian"
+    ws = "Coupled warm-start" if hard_warm_start else "cold start"
     solver_h = HardCoupledCPD(
         K=K, max_iter=500,
         rng=np.random.default_rng(seed), verbose=False,
-        warm_start=None,
+        warm_start=r_c if hard_warm_start else None,
         init=hard_init, init_epsilon=hard_init_epsilon,
         lambda_T=hard_lambda_T,
+        perm_method=perm_method,
+        align_signal=align_signal,
     )
     r_h = solver_h.fit(jpts)
     results_fit["HardCoupled"] = r_h
     print(f"    Time: {r_h.elapsed_s:.2f}s, iters: {r_h.n_iter}  "
-          f"(cold start, init={hard_init} eps={hard_init_epsilon} "
-          f"lambda_T={hard_lambda_T})")
+          f"({ws}, init={hard_init} eps={hard_init_epsilon} "
+          f"lambda_T={hard_lambda_T}, align={align_signal}, perm={perm_method})")
 
     print("\n  [StructuredHardCoupledCPD]")
-    if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
     solver_sh = StructuredHardCoupledCPD(
         K=K, max_iter=500,
         rng=np.random.default_rng(seed), verbose=False,
-        warm_start=None,
+        warm_start=r_c if hard_warm_start else None,
         init=hard_init, init_epsilon=hard_init_epsilon,
         lambda_T=0.0,
         perm_method=perm_method,
-        align_signal=structured_align_signal,
+        align_signal=align_signal,
     )
     r_sh = solver_sh.fit(jpts)
     results_fit["StructuredHardCoupled"] = r_sh
     print(f"    Time: {r_sh.elapsed_s:.2f}s, iters: {r_sh.n_iter}  "
-          f"(cold start, init={hard_init} eps={hard_init_epsilon} "
-          f"lambda_T=0, align={structured_align_signal}, perm={perm_method})")
+          f"({ws}, init={hard_init} eps={hard_init_epsilon} "
+          f"lambda_T=0, align={align_signal}, perm={perm_method})")
 
     print("\n  [BaumWelch]")
     if m_baum_welch is not None and m_baum_welch <= 0:
@@ -498,18 +503,21 @@ def _parse_cli_args() -> "argparse.Namespace":
                    dest="hard_lambda_T",
                    help="Tikhonov shrinkage toward I_K (λ_T) for HardCoupled and "
                         "StructuredHardCoupled.  Default 0 (no regularisation).")
+    p.add_argument("--hard-warm-start", action="store_true",
+                   help="Initialize HardCoupled and StructuredHardCoupled from "
+                        "the Coupled fit (off by default).")
     p.add_argument("--hard-init",
                    choices=["identity_perturbed", "random"],
                    default="random",
-                   help="Hard-coupled T/O cold-start init.  Default random.")
+                   help="Hard-coupled T/O init when not warm-started.  Default random.")
     p.add_argument("--hard-init-epsilon", type=float, default=0.1,
                    help="Identity-perturbation strength for hard-coupled "
                         "T init (default 0.1).")
-    p.add_argument("--structured-align-signal",
+    p.add_argument("--align-signal",
                    choices=["T", "pi"], default="T",
-                   dest="structured_align_signal",
-                   help="StructuredHardCoupled cross-channel permutation "
-                        "signal: per-channel T ('T') or stationary pi ('pi').")
+                   dest="align_signal",
+                   help="HardCoupled / StructuredHardCoupled cross-channel "
+                        "permutation signal: per-channel T ('T') or pi ('pi').")
     p.add_argument("--perm-method",
                    choices=["brute", "hungarian"], default=None,
                    dest="perm_method",
@@ -529,6 +537,7 @@ if __name__ == "__main__":
         hard_lambda_T=cli.hard_lambda_T,
         hard_init=cli.hard_init,
         hard_init_epsilon=cli.hard_init_epsilon,
+        hard_warm_start=cli.hard_warm_start,
         perm_method=cli.perm_method,
-        structured_align_signal=cli.structured_align_signal,
+        align_signal=cli.align_signal,
     )

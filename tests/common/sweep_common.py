@@ -199,24 +199,26 @@ def fit_cp_methods(
     hard_lambda_T: float = 0.0,
     hard_init: str = "identity_perturbed",
     hard_init_epsilon: float = 0.1,
+    hard_warm_start: bool = False,
     structured_alpha: float = 0.05,
-    structured_align_signal: str = "T",
+    align_signal: str = "T",
 ) -> Dict[str, "FitResult"]:
     """
     Fit Uncoupled, Coupled, HardCoupled, and StructuredHardCoupled CPDs.
 
-    HardCoupled and StructuredHardCoupled always use **cold start** (no
-    warm-start from the Coupled fit).
+    HardCoupled and StructuredHardCoupled default to **cold start**
+    (``hard_warm_start=False``). Pass ``hard_warm_start=True`` to initialize
+    both from the Coupled fit.
 
     ``perm_method`` controls internal (cross-channel) state alignment for
-    Uncoupled, Coupled, and StructuredHardCoupled.  Brute-force K! search
-    is exact but costs O(K! * K^2) per call, which becomes prohibitive at
-    K >= 7.  When ``perm_method`` is None we default to 'brute' for K <= 6
-    and 'hungarian' (O(K^3)) otherwise.
+    Uncoupled, Coupled, HardCoupled, and StructuredHardCoupled.
+    Brute-force K! search is exact but costs O(K! * K^2) per call, which
+    becomes prohibitive at K >= 7.  When ``perm_method`` is None we default
+    to 'brute' for K <= 6 and 'hungarian' (O(K^3)) otherwise.
 
-    ``structured_align_signal`` selects the cross-channel matching signal
-    for StructuredHardCoupled: ``'T'`` (per-channel transition estimates,
-    CoupledCPD-style) or ``'pi'`` (stationary distribution of each estimate).
+    ``align_signal`` selects the cross-channel matching signal for both
+    HardCoupled and StructuredHardCoupled: ``'T'`` (per-channel transition
+    estimates) or ``'pi'`` (stationary distribution of each estimate).
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "hungarian"
@@ -240,15 +242,17 @@ def fit_cp_methods(
     )
     r_h = HardCoupledCPD(
         rng=rng_h, **hard_kw,
-        warm_start=None,
+        warm_start=r_c if hard_warm_start else None,
         lambda_T=hard_lambda_T,
+        perm_method=perm_method,
+        align_signal=align_signal,
     ).fit(jpts)
     r_s = StructuredHardCoupledCPD(
         rng=rng_s, **hard_kw,
-        warm_start=None,
+        warm_start=r_c if hard_warm_start else None,
         lambda_T=0.0, alpha=structured_alpha,
         perm_method=perm_method,
-        align_signal=structured_align_signal,
+        align_signal=align_signal,
     ).fit(jpts)
     return {
         "Uncoupled": r_u,
@@ -268,8 +272,9 @@ def trial_errors(
     hard_lambda_T: float = 0.0,
     hard_init: str = "identity_perturbed",
     hard_init_epsilon: float = 0.1,
+    hard_warm_start: bool = False,
     structured_alpha: float = 0.05,
-    structured_align_signal: str = "T",
+    align_signal: str = "T",
 ) -> List[TrialResult]:
     """Fit all CP methods, GT-align, and return per-method error stats."""
     if perm_method is None:
@@ -282,8 +287,9 @@ def trial_errors(
         hard_lambda_T=hard_lambda_T,
         hard_init=hard_init,
         hard_init_epsilon=hard_init_epsilon,
+        hard_warm_start=hard_warm_start,
         structured_alpha=structured_alpha,
-        structured_align_signal=structured_align_signal,
+        align_signal=align_signal,
     )
     out: List[TrialResult] = []
     for name in CP_METHODS:
@@ -359,8 +365,8 @@ def fit_hard_variants(
         K=K, max_iter=max_iter, tol=tol, rng=rng_h,
         init=init, init_epsilon=init_epsilon, warm_start=None,
     )
-    r_hard = HardCoupledCPD(**base_kw, lambda_T=0.0).fit(jpts)
-    r_lam = HardCoupledCPD(**base_kw, lambda_T=lambda_T).fit(jpts)
+    r_hard = HardCoupledCPD(**base_kw, lambda_T=0.0, perm_method=perm_method).fit(jpts)
+    r_lam = HardCoupledCPD(**base_kw, lambda_T=lambda_T, perm_method=perm_method).fit(jpts)
     r_nnls = HardCoupledNNLS(**base_kw, lambda_T=0.0).fit(jpts)
     r_mirror = HardCoupledMirrorCPD(**base_kw, lambda_T=0.0).fit(jpts)
     r_struct = StructuredHardCoupledCPD(
@@ -425,7 +431,7 @@ def fit_spread_lambda_comparison(
     init: str = "identity_perturbed",
     init_epsilon: float = 0.1,
     structured_alpha: float = 0.05,
-    structured_align_signal: str = "T",
+    align_signal: str = "T",
 ) -> Dict[str, "FitResult"]:
     """
     Fit Uncoupled, Coupled, StructuredHardCoupled (λ_T=0), and HardCoupled
@@ -456,7 +462,7 @@ def fit_spread_lambda_comparison(
         K=K, max_iter=max_iter, tol=tol, rng=rng_s,
         init=init, init_epsilon=init_epsilon, warm_start=None,
         lambda_T=0.0, alpha=structured_alpha,
-        perm_method=perm_method, align_signal=structured_align_signal,
+        perm_method=perm_method, align_signal=align_signal,
     )
     out: Dict[str, "FitResult"] = {
         "Uncoupled": r_u,
@@ -466,6 +472,7 @@ def fit_spread_lambda_comparison(
     for lam in lambda_values:
         out[hard_lambda_method_name(lam)] = HardCoupledCPD(
             **base_kw, lambda_T=lam,
+            perm_method=perm_method, align_signal=align_signal,
         ).fit(jpts)
     return out
 
@@ -482,7 +489,7 @@ def fit_spread_lambda_structured_comparison(
     init_epsilon: float = 0.1,
     alpha: float = 0.05,
     use_nnls_O: bool = False,
-    structured_align_signal: str = "T",
+    align_signal: str = "T",
     **kwargs,
 ) -> Dict[str, "FitResult"]:
     """Alias for ``fit_spread_lambda_comparison`` (Structured at λ_T=0)."""
@@ -491,7 +498,7 @@ def fit_spread_lambda_structured_comparison(
         perm_method=perm_method, lambda_values=lambda_values,
         init=init, init_epsilon=init_epsilon,
         structured_alpha=alpha,
-        structured_align_signal=structured_align_signal,
+        align_signal=align_signal,
     )
 
 
@@ -1006,6 +1013,170 @@ def _plot_time(
         ax.set_xscale("log")
 
 
+def build_summary_from_mean_std(
+    sweep_values: List,
+    means_stds: Dict[str, tuple[np.ndarray, np.ndarray]],
+) -> Dict[str, Dict[str, np.ndarray]]:
+    """Build a ``summary`` dict for ``plot_sweep`` from pre-aggregated mean/std arrays."""
+    summary: Dict[str, Dict[str, np.ndarray]] = {}
+    for method, (mean, std) in means_stds.items():
+        mean = np.asarray(mean, dtype=float)
+        std = np.asarray(std, dtype=float)
+        summary[method] = {
+            "mean": mean,
+            "std": std,
+            "median": mean,
+            "q10": np.maximum(mean - std, 0.0),
+            "q25": np.maximum(mean - std, 0.0),
+            "q75": mean + std,
+            "q90": mean + std,
+            "trials": [np.array([mean[i]]) for i in range(len(mean))],
+        }
+    return summary
+
+
+def _errorbar_bounds(
+    mean: np.ndarray,
+    std: np.ndarray,
+    *,
+    log_y: bool,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return (lo, hi) for mean +/- std, with sane lower caps on log axes."""
+    mean = np.asarray(mean, dtype=float)
+    std = np.asarray(std, dtype=float)
+    hi = mean + std
+    if log_y:
+        # Avoid pinning the lower whisker to 1e-12 when mean - std is small/negative.
+        lo = np.maximum(mean - std, mean * 0.45)
+        lo = np.maximum(lo, 1e-4)
+    else:
+        lo = np.maximum(mean - std, 0.0)
+    return lo, hi
+
+
+def _set_data_axis_limits(
+    ax,
+    x: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    *,
+    log_x: bool,
+    log_y: bool,
+) -> None:
+    """Tight axis limits from actual data (no empty half-decades on log scales)."""
+    x = np.asarray(x, dtype=float)
+    lo = np.asarray(lo, dtype=float)
+    hi = np.asarray(hi, dtype=float)
+    if log_x:
+        ax.set_xlim(x.min() * 0.92, x.max() * 1.08)
+    if log_y:
+        ax.set_ylim(lo.min() * 0.88, hi.max() * 1.12)
+
+
+def _plot_errorbar(
+    ax,
+    x,
+    summary,
+    *,
+    log_y: bool,
+    log_x: bool,
+    methods: Tuple[str, ...],
+    palette: Optional[Dict[str, str]] = None,
+    single_method: Optional[str] = None,
+    show_legend: bool = True,
+    title: Optional[str] = None,
+) -> None:
+    """Mean +/- std error bars per method (or one method if ``single_method`` set)."""
+    pal = palette or _PALETTE
+    plot_methods = (single_method,) if single_method else methods
+    x = np.asarray(x, dtype=float)
+    all_lo: List[np.ndarray] = []
+    all_hi: List[np.ndarray] = []
+    for m in plot_methods:
+        s = summary[m]
+        color = pal.get(m, "#333333")
+        mean = s["mean"].astype(float)
+        std = s["std"].astype(float)
+        lo, hi = _errorbar_bounds(mean, std, log_y=log_y)
+        all_lo.append(lo)
+        all_hi.append(hi)
+        yerr = np.vstack([mean - lo, hi - mean])
+        label = m if show_legend else None
+        ax.errorbar(
+            x, mean, yerr=yerr, fmt="-o", color=color, lw=2.0, ms=5,
+            capsize=3, capthick=1.0, elinewidth=1.0,
+            mec="white", mew=0.8, label=label,
+        )
+    if log_x:
+        ax.set_xscale("log")
+    if log_y:
+        ax.set_yscale("log")
+    _set_data_axis_limits(
+        ax, x, np.concatenate(all_lo), np.concatenate(all_hi),
+        log_x=log_x, log_y=log_y,
+    )
+    ax.grid(True, alpha=0.3, which="both")
+    if title:
+        ax.set_title(title, fontsize=10, fontweight="bold")
+    if show_legend and not single_method:
+        ax.legend(framealpha=0.9, fontsize=8, ncol=2)
+
+
+def _plot_errorbar_layout(
+    sweep_values: List,
+    summary: Dict[str, Dict[str, np.ndarray]],
+    *,
+    xlabel: str,
+    title: str,
+    log_x: bool,
+    log_y: bool,
+    methods: Tuple[str, ...],
+    palette: Optional[Dict[str, str]] = None,
+) -> "plt.Figure":
+    """Top: all methods overlaid; bottom: one error-bar panel per method (2x2 for 4)."""
+    import matplotlib.pyplot as plt
+    from matplotlib.gridspec import GridSpec
+
+    n = len(methods)
+    ncol = 2 if n <= 4 else min(3, n)
+    nrow = int(np.ceil(n / ncol))
+    fig = plt.figure(figsize=(10, 4.5 + 3.0 * nrow), constrained_layout=True)
+    gs = GridSpec(1 + nrow, ncol, figure=fig, height_ratios=[1.4] + [1] * nrow)
+
+    ax_all = fig.add_subplot(gs[0, :])
+    _plot_errorbar(
+        ax_all, np.asarray(sweep_values, dtype=float), summary,
+        log_y=log_y, log_x=log_x, methods=methods, palette=palette,
+        show_legend=True,
+    )
+    ax_all.set_xlabel("")
+    ax_all.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
+    ax_all.set_title("All methods", fontsize=10, fontweight="bold")
+    plt.setp(ax_all.get_xticklabels(), visible=False)
+
+    for idx, m in enumerate(methods):
+        r = 1 + idx // ncol
+        c = idx % ncol
+        ax = fig.add_subplot(gs[r, c], sharex=ax_all)
+        _plot_errorbar(
+            ax, np.asarray(sweep_values, dtype=float), summary,
+            log_y=log_y, log_x=log_x, methods=methods, palette=palette,
+            single_method=m, show_legend=False,
+            title=m,
+        )
+        if r < nrow:
+            plt.setp(ax.get_xticklabels(), visible=False)
+        else:
+            ax.set_xlabel(xlabel)
+        if c == 0:
+            ax.set_ylabel("Total error")
+        else:
+            ax.tick_params(labelleft=False)
+
+    fig.suptitle(title, fontsize=12, fontweight="bold")
+    return fig
+
+
 def plot_sweep(
     sweep_values: List,
     summary: Dict[str, Dict[str, np.ndarray]],
@@ -1016,7 +1187,7 @@ def plot_sweep(
     log_x: bool = False,
     log_y: bool = True,
     show: bool = False,
-    style: str = "band",
+    style: str = "errorbar",
     methods: Optional[Tuple[str, ...]] = None,
     palette: Optional[Dict[str, str]] = None,
 ) -> None:
@@ -1024,9 +1195,11 @@ def plot_sweep(
     Per-method visualisation of an error sweep.
 
     ``style`` selects the layout:
-      - ``"band"`` (default): median line + a single 10-90 percentile band.
+      - ``"errorbar"`` (default): top panel all methods (mean +/- std); bottom
+        row(s) with one error-bar panel per method (2x2 when there are four).
+      - ``"band"``: median line + a single 10-90 percentile band.
       - ``"box"``: box plots per method, jittered around each sweep x value.
-      - ``"both"``: two side-by-side panels.
+      - ``"both"``: band and box side-by-side.
 
     On a log y-axis, lower band edges are clipped to a tiny positive epsilon
     so the shaded region renders cleanly instead of "falling off the bottom"
@@ -1035,8 +1208,8 @@ def plot_sweep(
     import matplotlib.pyplot as plt
 
     style = style.lower()
-    if style not in {"band", "box", "both"}:
-        raise ValueError(f"unknown style {style!r}; use band/box/both")
+    if style not in {"errorbar", "band", "box", "both"}:
+        raise ValueError(f"unknown style {style!r}; use errorbar/band/box/both")
 
     if methods is None:
         methods = CP_METHODS
@@ -1047,9 +1220,15 @@ def plot_sweep(
         if any(m.startswith("Hard λ=") for m in methods):
             palette = build_spread_lambda_palette(methods)
 
-    show_time = _has_timing(summary, methods)
+    show_time = _has_timing(summary, methods) and style != "errorbar"
 
-    if style == "both":
+    if style == "errorbar":
+        fig = _plot_errorbar_layout(
+            sweep_values, summary,
+            xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
+            methods=methods, palette=palette,
+        )
+    elif style == "both":
         if show_time:
             fig = plt.figure(figsize=(15, 9))
             gs = fig.add_gridspec(2, 2, height_ratios=[2, 1], hspace=0.38, wspace=0.25)
@@ -1113,6 +1292,201 @@ def plot_sweep(
             ax_time.set_xlabel(xlabel)
             ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
             plt.setp(ax.get_xticklabels(), visible=False)
+
+    if style != "errorbar":
+        plt.tight_layout()
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+        print(f"  Saved {save_path}")
+    if show:
+        plt.show()
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# StructuredHardCoupled α × λ_T grid
+# ---------------------------------------------------------------------------
+
+def _log_bar_edges(values: List[float]) -> np.ndarray:
+    """Cell edges for log-spaced values (for pcolormesh)."""
+    v = np.asarray(values, dtype=float)
+    if len(v) == 1:
+        f = np.sqrt(10.0)
+        return np.array([v[0] / f, v[0] * f])
+    logv = np.log10(v)
+    d = np.diff(logv)
+    edges_log = np.empty(len(v) + 1)
+    edges_log[1:-1] = (logv[:-1] + logv[1:]) / 2.0
+    edges_log[0] = logv[0] - d[0] / 2.0
+    edges_log[-1] = logv[-1] + d[-1] / 2.0
+    return 10.0 ** edges_log
+
+
+def run_structured_alpha_lambda_grid(
+    alpha_values: List[float],
+    lambda_values: List[float],
+    *,
+    K: int,
+    D: int,
+    N: int,
+    m: int,
+    epsilon: float = SWEEP_DEFAULT_EPSILON,
+    emission_spread: float = SWEEP_DEFAULT_EMISSION_SPREAD,
+    max_iter: int = SWEEP_DEFAULT_MAX_ITER,
+    tol: float = SWEEP_DEFAULT_TOL,
+    n_trials: int = 3,
+    perm_method: Optional[str] = None,
+    align_signal: str = "T",
+    hard_init: str = "random",
+    hard_init_epsilon: float = 0.1,
+    seed_base: int = 0,
+    show_progress: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Grid search over (α, λ_T) for ``StructuredHardCoupledCPD`` only.
+
+    Returns
+    -------
+    alpha_values, lambda_values, mean_err, std_err
+    mean_err / std_err : (n_lambda, n_alpha) — row = λ_T, column = α
+    """
+    if perm_method is None:
+        perm_method = "brute" if K <= 6 else "hungarian"
+
+    n_a = len(alpha_values)
+    n_l = len(lambda_values)
+    mean_err = np.zeros((n_l, n_a))
+    std_err = np.zeros((n_l, n_a))
+
+    total = n_a * n_l * n_trials
+    bar = tqdm(
+        total=total,
+        desc=f"Structured α×λ grid[{n_a}×{n_l}]",
+        unit="fit",
+        disable=not show_progress,
+        leave=True,
+    )
+
+    for ai, alpha in enumerate(alpha_values):
+        for li, lam in enumerate(lambda_values):
+            errs: List[float] = []
+            for t in range(n_trials):
+                seed = seed_base + ai * 10_000 + li * 100 + t
+                hmm, jpts = make_problem(
+                    K=K, D=D, N=N, m=m,
+                    epsilon=epsilon, emission_spread=emission_spread,
+                    seed=seed,
+                )
+                res = StructuredHardCoupledCPD(
+                    K=K, max_iter=max_iter, tol=tol,
+                    rng=np.random.default_rng(seed),
+                    init=hard_init, init_epsilon=hard_init_epsilon,
+                    warm_start=None,
+                    lambda_T=lam, alpha=alpha,
+                    perm_method=perm_method, align_signal=align_signal,
+                ).fit(jpts)
+                aligned = align_fit_result_to_ground_truth(
+                    res, hmm, method=perm_method,
+                )
+                errs.append(float(hmm_error(hmm, aligned)["total"]))
+                bar.set_postfix_str(
+                    f"α={alpha:g} λ={lam:g} err={np.mean(errs):.4f}",
+                    refresh=False,
+                )
+                bar.update(1)
+            mean_err[li, ai] = float(np.mean(errs))
+            std_err[li, ai] = float(np.std(errs))
+
+    bar.close()
+    return (
+        np.asarray(alpha_values, dtype=float),
+        np.asarray(lambda_values, dtype=float),
+        mean_err,
+        std_err,
+    )
+
+
+def print_alpha_lambda_table(
+    alpha_values: np.ndarray,
+    lambda_values: np.ndarray,
+    mean_err: np.ndarray,
+) -> None:
+    """Print grid mean errors and highlight the best (α, λ_T) cell."""
+    best = np.unravel_index(int(np.argmin(mean_err)), mean_err.shape)
+    li, ai = best
+    print()
+    print(f"  Best: α={alpha_values[ai]:g}, λ_T={lambda_values[li]:g}, "
+          f"mean error={mean_err[li, ai]:.4f}")
+    print()
+    header = f"{'λ_T \\ α':>12s} | " + " | ".join(
+        f"{a:>10g}" for a in alpha_values
+    )
+    print(header)
+    print("-" * len(header))
+    for li, lam in enumerate(lambda_values):
+        row = " | ".join(f"{mean_err[li, ai]:>10.4f}" for ai in range(len(alpha_values)))
+        print(f"{lam:>12g} | {row}")
+
+
+def plot_alpha_lambda_heatmap(
+    alpha_values: np.ndarray,
+    lambda_values: np.ndarray,
+    mean_err: np.ndarray,
+    std_err: Optional[np.ndarray] = None,
+    *,
+    title: str,
+    save_path: Optional[str] = None,
+    show: bool = False,
+    log_x: bool = True,
+    log_y: bool = True,
+) -> None:
+    """2D heatmap: α on x-axis, λ_T on y-axis, colour = mean total HMM error."""
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import LogNorm
+
+    alpha_e = _log_bar_edges(list(alpha_values)) if log_x else None
+    lambda_e = _log_bar_edges(list(lambda_values)) if log_y else None
+
+    fig, ax = plt.subplots(figsize=(11, 8))
+
+    vmin = max(float(mean_err.min()), 1e-4)
+    vmax = float(mean_err.max())
+    norm = LogNorm(vmin=vmin, vmax=vmax) if vmax / vmin > 20 else None
+
+    if log_x and log_y:
+        im = ax.pcolormesh(
+            alpha_e, lambda_e, mean_err,
+            shading="flat", cmap="viridis_r", norm=norm,
+        )
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+    else:
+        im = ax.imshow(
+            mean_err, origin="lower", aspect="auto", cmap="viridis_r", norm=norm,
+            extent=[
+                -0.5, len(alpha_values) - 0.5,
+                -0.5, len(lambda_values) - 0.5,
+            ],
+        )
+        ax.set_xticks(range(len(alpha_values)))
+        ax.set_xticklabels([f"{a:g}" for a in alpha_values], rotation=45, ha="right")
+        ax.set_yticks(range(len(lambda_values)))
+        ax.set_yticklabels([f"{l:g}" for l in lambda_values])
+
+    cbar = fig.colorbar(im, ax=ax, pad=0.02)
+    cbar.set_label(r"Mean total HMM error  $C(T,\hat T)+C(O,\hat O)$")
+
+    best = np.unravel_index(int(np.argmin(mean_err)), mean_err.shape)
+    li, ai = best
+    bx = alpha_values[ai]
+    by = lambda_values[li]
+    ax.plot(bx, by, "r*", ms=14, mew=1.5, markeredgecolor="white",
+            label=f"best α={bx:g}, λ={by:g}")
+    ax.legend(loc="upper right", framealpha=0.9)
+
+    ax.set_xlabel(r"Coupled-CPD α  (A/C structure weight)")
+    ax.set_ylabel(r"$\lambda_T$  (T shrinkage toward $I_K$)")
+    ax.set_title(title, fontsize=11, fontweight="bold")
 
     plt.tight_layout()
     if save_path:

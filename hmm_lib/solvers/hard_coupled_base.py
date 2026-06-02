@@ -29,9 +29,120 @@ from hmm_lib.utils.linalg import (
     cpd_loss,
     proj_col_stochastic,
     proj_col_simplex,
+    recover_T_from_BC,
 )
 from hmm_lib.utils.metrics import FitResult, O_list_delta_fro, param_delta_fro
-from hmm_lib.utils.permutation import align_channels_by_C
+from hmm_lib.utils.permutation import (
+    align_T_to_O0,
+    align_channels_by_C,
+    align_channels_by_pi,
+    align_channels_by_transition,
+)
+
+
+# ---------------------------------------------------------------------------
+# Cross-channel T/pi alignment (HardCoupled / StructuredHardCoupled)
+# ---------------------------------------------------------------------------
+
+def _validate_alignment_options(perm_method: str, align_signal: str) -> None:
+    if perm_method not in {"brute", "hungarian"}:
+        raise ValueError(
+            f"perm_method must be 'brute' or 'hungarian', got {perm_method!r}"
+        )
+    if align_signal not in {"T", "pi"}:
+        raise ValueError(
+            f"align_signal must be 'T' or 'pi', got {align_signal!r}"
+        )
+
+
+class CrossChannelTAlignmentMixin:
+    """
+    Pre-T cross-channel sync via per-channel transition or stationary estimates.
+
+    Subclasses set ``perm_method`` and ``align_signal`` before ``fit`` runs.
+    """
+
+    perm_method: str
+    align_signal: str
+
+    def _per_channel_T_estimates(
+        self,
+        O: List[np.ndarray],
+        P3: List[np.ndarray],
+        T: np.ndarray,
+        pi: np.ndarray,
+        N: int,
+    ) -> List[np.ndarray]:
+        """Recover T^(n) ≈ pinv(O^(n)) C_hat^(n) from mode-3 ALS targets."""
+        T_per_channel: List[np.ndarray] = []
+        for n in range(N):
+            A_n = build_A_from_OTpi(O[n], T, pi)
+            C_hat = als_update(P3[n], A_n, O[n])
+            T_per_channel.append(recover_T_from_BC(O[n], C_hat))
+        return T_per_channel
+
+    def _align_O_cross_channel(
+        self,
+        O: List[np.ndarray],
+        P3: List[np.ndarray],
+        T: np.ndarray,
+        pi: np.ndarray,
+        N: int,
+    ) -> List[np.ndarray]:
+        """Match each channel's state labelling to channel 0 before T update."""
+        factor_groups = [[O[n]] for n in range(N)]
+        T_per_channel = self._per_channel_T_estimates(O, P3, T, pi, N)
+
+        if self.align_signal == "T":
+            _, factors_aligned = align_channels_by_transition(
+                T_per_channel,
+                factor_groups,
+                method=self.perm_method,
+                reference_channel=0,
+            )
+        else:
+            pis = [_stationary(T_n) for T_n in T_per_channel]
+            _, factors_aligned = align_channels_by_pi(
+                pis,
+                factor_groups,
+                method=self.perm_method,
+                reference_channel=0,
+            )
+
+        return [factors_aligned[n][0] for n in range(N)]
+
+    def _align_O_before_T(
+        self,
+        O: List[np.ndarray],
+        P1: List[np.ndarray],
+        P3: List[np.ndarray],
+        T: np.ndarray,
+        pi: np.ndarray,
+        N: int,
+    ) -> List[np.ndarray]:
+        return self._align_O_cross_channel(O, P3, T, pi, N)
+
+    def _align_O_after_T(
+        self,
+        O: List[np.ndarray],
+        P3: List[np.ndarray],
+        T: np.ndarray,
+        pi: np.ndarray,
+        N: int,
+    ) -> List[np.ndarray]:
+        return O
+
+    def _final_align(
+        self,
+        T: np.ndarray,
+        O: List[np.ndarray],
+        pi: np.ndarray,
+        P1: List[np.ndarray],
+        P3: List[np.ndarray],
+        N: int,
+    ) -> tuple[np.ndarray, List[np.ndarray], np.ndarray]:
+        O = self._align_O_cross_channel(O, P3, T, pi, N)
+        return align_T_to_O0(T, O, pi)
 
 
 # ---------------------------------------------------------------------------

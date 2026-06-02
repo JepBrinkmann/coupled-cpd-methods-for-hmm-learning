@@ -54,7 +54,7 @@ python tests/demos/test_pipeline.py --save
 python tests/demos/test_pipeline.py --emission-spread 2.0 -m 2000000 --m-baum-welch 0 --save
 ```
 
-HardCoupled and StructuredHardCoupled always use **cold start** in sweeps and demos.
+HardCoupled and StructuredHardCoupled use **cold start** by default. Pass `--hard-warm-start` to initialize them from the Coupled fit.
 
 ## JPT vs sample size (`jpt_vs_samples`)
 
@@ -103,6 +103,8 @@ nohup bash tests/run_overnight.sh >> tests/output/overnight/nohup.log 2>&1 &
 tail -f tests/output/overnight/nohup.log
 ```
 
-Optional env vars: `RUNS=20`, `JPT_M_MAX=10000000000`, `SKIP_CHANNELS=1`,
-`SKIP_SAMPLES=1`, `SKIP_JPT=1`, `SKIP_BENCHMARK=1`. Log:
+Optional env vars: `RUNS=20`, `SKIP_CHANNELS=1`, `SKIP_SAMPLES=1`. Log:
 `tests/output/overnight/run_<timestamp>.log`.
+
+Analysis scripts (`jpt_vs_samples`, `benchmark_many_seeds`) are run separately,
+not as part of the overnight batch.

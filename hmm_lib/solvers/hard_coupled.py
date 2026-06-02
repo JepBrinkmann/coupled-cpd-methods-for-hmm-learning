@@ -15,13 +15,15 @@ from typing import List, Optional
 import numpy as np
 
 from hmm_lib.solvers.hard_coupled_base import (
+    CrossChannelTAlignmentMixin,
     HardCoupledBCDBase,
+    _validate_alignment_options,
     compute_C_stack,
     project_col_stochastic,
 )
 
 
-class HardCoupledCPD(HardCoupledBCDBase):
+class HardCoupledCPD(CrossChannelTAlignmentMixin, HardCoupledBCDBase):
     """
     Standard hard-coupled BCD.
 
@@ -29,6 +31,10 @@ class HardCoupledCPD(HardCoupledBCDBase):
     C_stack already approximates O T under Form-2 ALS, so no pi-unscaling.
     Optional Tikhonov shrinkage toward I_K via lambda_T.
     Optional Nesterov momentum via momentum_beta.
+
+    Cross-channel permutation sync (before each T block) uses per-channel
+    transition estimates or their stationary distributions; see
+    ``perm_method`` and ``align_signal``.
     """
 
     def __init__(
@@ -46,14 +52,20 @@ class HardCoupledCPD(HardCoupledBCDBase):
         min_col_sum: float = 1e-8,
         momentum_beta: float = 0.0,
         o_passes: int = 2,
+        perm_method: str = "brute",
+        align_signal: str = "T",
     ):
+        _validate_alignment_options(perm_method, align_signal)
         super().__init__(
             K=K, max_iter=max_iter, tol=tol, simplex_proj=simplex_proj,
             rng=rng, verbose=verbose, warm_start=warm_start,
             init=init, init_epsilon=init_epsilon,
             lambda_T=lambda_T, min_col_sum=min_col_sum,
             momentum_beta=momentum_beta, o_passes=o_passes,
+            align_freq=max_iter + 1,
         )
+        self.perm_method = perm_method
+        self.align_signal = align_signal
 
     def _update_T_coupled(
         self,

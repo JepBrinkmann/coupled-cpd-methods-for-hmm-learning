@@ -13,13 +13,13 @@ different random seeds; the per-method aggregate is then plotted.
 
 Usage::
 
-    python -m tests.sweep_emissions
-    python -m tests.sweep_emissions --D-min 5 --D-max 200 --num-points 12 --runs 20
-    python -m tests.sweep_emissions --D-values 5 10 20 50 --runs 20 --plot-style box
+    python -m tests.sweeps.sweep_emissions
+    python -m tests.sweeps.sweep_emissions --D-min 5 --D-max 200 --num-points 12 --runs 20
+    python -m tests.sweeps.sweep_emissions --D-values 5 10 20 50 --runs 20 --plot-style box
 
 Large run (log-spaced D from 10 to 150, 20 points, big m)::
 
-    python -m tests.sweep_emissions --D-min 10 --D-max 150 --num-points 20 --runs 20 --m 100000
+    python -m tests.sweeps.sweep_emissions --D-min 10 --D-max 150 --num-points 20 --runs 20 --m 100000
 """
 
 from __future__ import annotations
@@ -59,8 +59,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--emission-spread", type=float, default=2.0)
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
-    p.add_argument("--plot-style", choices=["band", "box", "both"],
-                   default="band",
+    p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
+                   default="errorbar",
                    help="band = GP-style median + IQR + 10-90 band, "
                         "box = box plots per method, both = side-by-side.")
     p.add_argument("--no-plot", action="store_true")

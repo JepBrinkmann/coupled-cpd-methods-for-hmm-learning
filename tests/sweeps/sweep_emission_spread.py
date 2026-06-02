@@ -50,7 +50,7 @@ def parse_args() -> argparse.Namespace:
                    help="Optional λ_T on HardCoupled (0 = none).")
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
-    p.add_argument("--plot-style", choices=["band", "box", "both"], default="band")
+    p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"], default="errorbar")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)

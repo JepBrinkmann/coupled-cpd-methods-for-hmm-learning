@@ -13,9 +13,6 @@
 #   MAX_ITER=1000        CP max iterations
 #   EPSILON=0.1          Dirichlet prior strength (not swept on epsilon sweep)
 #   EMISSION_SPREAD=2.0  fixed spread (omit on spread-axis sweeps)
-#   JPT_M_MAX=1e8        jpt_vs_samples upper m (doc large run uses 1e10; 1e8 fits ~9h)
-#   SKIP_JPT=1           skip jpt_vs_samples
-#   SKIP_BENCHMARK=1     skip benchmark_many_seeds
 #   SKIP_CHANNELS=1      skip sweep_channels (heaviest: N up to 200)
 #   SKIP_SAMPLES=1       skip sweep_samples (heavy at m=1e7)
 
@@ -29,7 +26,6 @@ M="${M:-250000}"
 MAX_ITER="${MAX_ITER:-1000}"
 EPSILON="${EPSILON:-0.1}"
 EMISSION_SPREAD="${EMISSION_SPREAD:-2.0}"
-JPT_M_MAX="${JPT_M_MAX:-100000000}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 OUT_DIR="$ROOT/tests/output/overnight"
 LOG="$OUT_DIR/run_${STAMP}.log"
@@ -53,27 +49,8 @@ exec > >(tee -a "$LOG") 2>&1
 echo "Overnight run started: $(date)"
 echo "Repo: $ROOT"
 echo "Log:  $LOG"
-echo "RUNS=$RUNS  M=$M  MAX_ITER=$MAX_ITER  EPSILON=$EPSILON  EMISSION_SPREAD=$EMISSION_SPREAD  JPT_M_MAX=$JPT_M_MAX"
-echo "Est. total: ~10–14 h with defaults (RUNS=20, m=250k)"
-
-# --- Analysis (moderate cost) ------------------------------------------------
-
-if [[ "${SKIP_JPT:-0}" != "1" ]]; then
-  step "jpt_vs_samples (large; m-max=${JPT_M_MAX})" \
-    python -m tests.analysis.jpt_vs_samples \
-      --D-values 10 20 30 50 100 200 \
-      --m-min 100 --m-max "$JPT_M_MAX" \
-      --n-points 20 --n-trials 1 \
-      --emission-spread "$EMISSION_SPREAD"
-fi
-
-if [[ "${SKIP_BENCHMARK:-0}" != "1" ]]; then
-  step "benchmark_many_seeds (1000 trials)" \
-    python -m tests.analysis.benchmark_many_seeds \
-      --n-trials 1000 --K 4 --D 30 --N 5 --m "$M" \
-      --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-      --max-iter "$MAX_ITER"
-fi
+echo "RUNS=$RUNS  M=$M  MAX_ITER=$MAX_ITER  EPSILON=$EPSILON  EMISSION_SPREAD=$EMISSION_SPREAD"
+echo "Est. total: ~8–12 h with defaults (RUNS=20, m=250k)"
 
 # --- Standard CP sweeps ------------------------------------------------------
 # Spread-axis sweeps omit fixed --emission-spread; others use EMISSION_SPREAD.
@@ -140,5 +117,5 @@ echo ""
 echo "================================================================"
 echo "Overnight run finished: $(date)"
 echo "Log: $LOG"
-echo "Figures: tests/output/{sweeps,analysis,demos}/"
+echo "Figures: tests/output/sweeps/"
 echo "================================================================"

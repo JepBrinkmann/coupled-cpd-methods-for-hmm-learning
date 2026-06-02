@@ -13,13 +13,13 @@ different random seeds; the per-method aggregate is then plotted.
 
 Usage::
 
-    python -m tests.sweep_samples
-    python -m tests.sweep_samples --m-min 1000 --m-max 1000000 --num-points 20 --runs 20
-    python -m tests.sweep_samples --m-values 1000 5000 50000 --runs 20 --plot-style both
+    python -m tests.sweeps.sweep_samples
+    python -m tests.sweeps.sweep_samples --m-min 1000 --m-max 1000000 --num-points 20 --runs 20
+    python -m tests.sweeps.sweep_samples --m-values 1000 5000 50000 --runs 20 --plot-style both
 
 Large run (log-spaced m from 1e4 to 1e7, 20 points)::
 
-    python -m tests.sweep_samples --m-min 10000 --m-max 10000000 --num-points 20 --runs 20
+    python -m tests.sweeps.sweep_samples --m-min 10000 --m-max 10000000 --num-points 20 --runs 20
 """
 
 from __future__ import annotations
@@ -59,10 +59,10 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--emission-spread", type=float, default=2.0)
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
-    p.add_argument("--plot-style", choices=["band", "box", "both"],
-                   default="band",
-                   help="band = GP-style median + IQR + 10-90 band, "
-                        "box = box plots per method, both = side-by-side.")
+    p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
+                   default="errorbar",
+                   help="errorbar = mean±std, all methods + per-method panels (default); "
+                        "band = median + 10-90 band; box = box plots; both = band+box.")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
