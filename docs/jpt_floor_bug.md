@@ -1,5 +1,9 @@
 # The JPT "floor" bug: why the residual plateaued, and why it wasn't a $1/K$ rescaling
 
+> **Related:** convergence plots, the OTπ ≡ [[π; A,B,C]] identity, λ\_ALS vs π
+> logging, and why uncoupled CPD can beat the sampled floor vs true $P$ are
+> documented in [`jpt_convergence_and_floor.md`](jpt_convergence_and_floor.md).
+
 ## Summary
 
 The earlier `tests/jpt_vs_samples.py` plot showed $\lVert \hat P^{(m)} - P_{\mathrm{true}} \rVert_F$ flattening at a non-zero floor that depended on $D$:
@@ -268,7 +272,7 @@ After the fix:
 1. `P_true.sum() = 1.0` to machine precision (was $K = 4$ before).
 2. $\lVert \hat P^{(m)} - P_{\mathrm{true}} \rVert_F$ now decays as $1/\sqrt{m}$ with no floor, until standard Monte-Carlo precision runs out (see `tests/output/jpt_vs_samples.png`).
 3. The relative-error subplot (now included) shows the slope is the same across $D$, with the obvious caveat that the larger $D$ has a larger relative-error ceiling at small $m$ because $\lVert P_{\mathrm{true}} \rVert_F$ shrinks faster than the absolute Monte-Carlo error.
-4. The convergence of all CP solvers (which internally use empirical JPTs that sum to 1) is now scale-consistent with the analytical truth, and `HardCoupledCPD`'s $\boldsymbol{\pi}$-scaling fix in `_update_T_coupled` interlocks cleanly with this analytical normalization.
+4. The convergence of all CP solvers (which internally use empirical JPTs that sum to 1) is now scale-consistent with the analytical truth, and `PINV_BCD_CPD`'s $\boldsymbol{\pi}$-scaling fix in `_update_T_coupled` interlocks cleanly with this analytical normalization.
 
 ---
 

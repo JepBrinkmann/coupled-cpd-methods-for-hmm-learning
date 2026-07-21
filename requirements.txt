@@ -3,5 +3,10 @@ scipy>=1.10
 matplotlib>=3.7
 seaborn>=0.12
 hmmlearn>=0.3
+# optional: faster independent/joint BW backend (pulls PyTorch)
+# pomegranate>=1.0
 pyqt6>=6.5
 tqdm>=4.65
+# notebooks
+jupyter>=1.0
+ipykernel>=6.0
