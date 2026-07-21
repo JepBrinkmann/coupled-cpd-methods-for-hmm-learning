@@ -3,7 +3,6 @@ from hmm_lib.utils.metrics import (
     hmm_error,
     jpt_error,
     frob_rel,
-    frob_abs,
     spectral_gap,
     mixing_time,
     effective_sample_size,
@@ -13,41 +12,40 @@ from hmm_lib.utils.metrics import (
     emission_overlap,
     summary_stats,
 )
-from hmm_lib.utils.linalg import (
+from hmm_lib.utils.math import (
     proj_col_stochastic,
     proj_simplex,
     proj_col_simplex,
     khatri_rao,
+)
+from hmm_lib.utils.cpd_ops import (
     als_update,
-    cpd_reconstruct,
-    cpd_loss,
-    recover_T_from_BC,
-    build_A_from_OTpi,
+    cpd_reconstruct_lambda,
+    DEFAULT_COUPLED_ALPHA,
+)
+from hmm_lib.utils.hmm_jpt import (
+    hmm_to_cpd_factors,
+    cpd_factors_to_hmm,
+    reconstruct_jpt_from_OTpi,
+    total_jpt_frobenius_norm,
+    total_jpt_mismatch,
+    normalized_jpt_mismatch,
+    max_jpt_recon_discrepancy,
 )
 from hmm_lib.utils.permutation import (
-    # Brute force
     find_best_permutation_transition_brute,
     find_best_permutation_joint_emission_brute,
-    find_best_permutation_brute,          # alias
     find_best_permutation_hungarian,
-    # Apply
     perm_to_matrix,
     apply_perm_to_params,
     apply_permutation,
-    apply_permutation_to_O,
-    # Internal / cross-channel alignment (CoupledCPD / StructuredHardCoupled)
     align_channels_by_transition,
     align_channels_by_pi,
-    align_all_channels,                   # alias
     reconcile_uncoupled_channels,
-    # Hard-coupled alignment (no per-channel T)
     align_channels_by_C,
     align_T_to_O_consensus,
-    align_T_to_O0,                        # alias
-    # Ground-truth comparison
     find_canonical_permutation_across_channels,
     align_fit_result,
-    align_fit_result_to_ground_truth,
 )
 from hmm_lib.utils.bounds import (
     BoundComponents,

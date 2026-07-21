@@ -27,6 +27,8 @@ class FitResult:
     O   : list of N (D, K) estimated emission matrices
     pi  : (K,)   estimated initial distribution
     loss_history : optional JPT reconstruction loss per iteration (legacy)
+    jpt_recon_history : per-iteration fitted JPTs (``[[λ;A,B,C]]`` for ALS; OTπ for BCD)
+    jpt_recon_history_cpd : legacy alias; identical to ``jpt_recon_history``
     T_delta_history : ||T - T_prev||_F per outer iteration (HMM parameter convergence)
     O_delta_history : sum_n ||O[n] - O_prev[n]||_F per iteration (stored, not plotted)
     n_iter       : number of iterations run
@@ -37,6 +39,8 @@ class FitResult:
     O:            List[np.ndarray]
     pi:           np.ndarray
     loss_history: Optional[List[float]] = None
+    jpt_recon_history: Optional[List[List[np.ndarray]]] = None
+    jpt_recon_history_cpd: Optional[List[List[np.ndarray]]] = None
     T_delta_history: Optional[List[float]] = None
     O_delta_history: Optional[List[float]] = None
     n_iter:       int = 0
@@ -47,16 +51,6 @@ class FitResult:
         """Wrap result in an HMM object."""
         from hmm_lib.core.hmm import HMM
         return HMM.from_matrices(self.T, self.O, self.pi)
-
-
-def param_delta_fro(A: np.ndarray, B: np.ndarray) -> float:
-    """Absolute Frobenius change ||A - B||_F."""
-    return float(np.linalg.norm(A - B, "fro"))
-
-
-def O_list_delta_fro(O: List[np.ndarray], O_prev: List[np.ndarray]) -> float:
-    """Sum of Frobenius changes across emission matrices."""
-    return float(sum(param_delta_fro(O[n], O_prev[n]) for n in range(len(O))))
 
 
 # ---------------------------------------------------------------------------
@@ -72,11 +66,6 @@ def frob_rel(A: np.ndarray, B: np.ndarray) -> float:
     if denom < 1e-15:
         return float(np.linalg.norm((A - B).ravel()))
     return float(np.linalg.norm((A - B).ravel()) / denom)
-
-
-def frob_abs(A: np.ndarray, B: np.ndarray) -> float:
-    """Absolute Frobenius norm difference: ||A - B||_F"""
-    return float(np.linalg.norm((A - B).ravel()))
 
 
 def hmm_error(
@@ -141,7 +130,7 @@ def jpt_error(
     """
     if relative:
         return frob_rel(P_true, P_est)
-    return frob_abs(P_true, P_est)
+    return float(np.linalg.norm((P_true - P_est).ravel()))
 
 
 # ---------------------------------------------------------------------------
@@ -319,7 +308,7 @@ def cpd_condition_number(
     in the ALS normal equations.  A large value indicates ill-conditioning
     and sensitivity to noise.
     """
-    from hmm_lib.utils.linalg import khatri_rao
+    from hmm_lib.utils.math import khatri_rao
     KR = khatri_rao(B, A)
     return float(np.linalg.cond(KR))
 

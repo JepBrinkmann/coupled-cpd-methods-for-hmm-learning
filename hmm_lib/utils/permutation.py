@@ -10,13 +10,13 @@ to use depends on context:
   (per-channel permutations allowed).  Emissions are unreliable here because
   channels may carry independent random state permutations in the generative model.
 
-* **Hard-coupled cross-channel sync (StructuredHardCoupled)** — recover
+* **Hard-coupled cross-channel sync (Structured_BCD)** — recover
   per-channel T^(n) ≈ pinv(O^(n)) C_hat^(n) after the O block, then match
   channels via transition matrices (``align_signal='T'``) or their
   stationary distributions (``align_signal='pi'``) before the shared T update.
   C_hat-based post-T sync is disabled for this solver (near-diagonal T).
 
-* **Hard-coupled cross-channel sync (legacy HardCoupled)** — use mode-3 ALS
+* **Hard-coupled cross-channel sync (legacy PINV_BCD)** — use mode-3 ALS
   targets C_hat^(n) ≈ O^(n) T when per-channel T estimates are unavailable.
 
 * **Ground-truth comparison / error checking** — use joint emission matching
@@ -113,9 +113,6 @@ def find_best_permutation_joint_emission_brute(
 
 
 # Backward-compatible aliases
-find_best_permutation_brute = find_best_permutation_transition_brute
-
-
 # ---------------------------------------------------------------------------
 # Hungarian-algorithm search (O(K^3))
 # ---------------------------------------------------------------------------
@@ -184,11 +181,6 @@ def apply_permutation(
     return T_perm, factors_perm
 
 
-def apply_permutation_to_O(O: np.ndarray, Pi: np.ndarray) -> np.ndarray:
-    """Reorder columns of O: O_new = O @ Pi^T."""
-    return O @ Pi.T
-
-
 # ---------------------------------------------------------------------------
 # Internal / cross-channel alignment (transition-based, CoupledCPD)
 # ---------------------------------------------------------------------------
@@ -198,6 +190,7 @@ def align_channels_by_transition(
     factor_groups: list,
     method: str = "brute",
     reference_channel: Optional[int] = None,
+    channel_weights: Optional[list] = None,
 ) -> Tuple[list, list]:
     """
     Align each channel to a reference via transition-matrix matching.
@@ -205,11 +198,8 @@ def align_channels_by_transition(
     Each channel may receive a **different** permutation.  Factor matrices
     (emissions A/B/C or O) are permuted on the state column axis accordingly.
 
-    Parameters
-    ----------
-    Ts : list of N (K, K) transition matrix estimates
-    factor_groups : list of N factor lists ([O] or [A, B, C])
-    method : 'brute' (default) or 'hungarian'
+    If ``channel_weights`` is supplied (one length-K vector per channel, e.g.
+    ALS ``λ``), entries are permuted in place with the same ``Pi``.
     """
     N = len(Ts)
     if reference_channel is None:
@@ -230,6 +220,8 @@ def align_channels_by_transition(
         Ts_aligned[n], factors_aligned[n] = apply_permutation(
             Pi, Ts[n], factor_groups[n]
         )
+        if channel_weights is not None:
+            channel_weights[n] = Pi @ channel_weights[n]
 
     return Ts_aligned, factors_aligned
 
@@ -310,9 +302,6 @@ def align_channels_by_pi(
 
 
 # Backward-compatible alias
-align_all_channels = align_channels_by_transition
-
-
 def reconcile_uncoupled_channels(
     Ts: List[np.ndarray],
     Os: List[np.ndarray],
@@ -325,7 +314,7 @@ def reconcile_uncoupled_channels(
     Uses transition matching only (not emissions).  Returns
     ``T_final = mean(Ts_aligned)`` after per-channel T alignment.
     """
-    from hmm_lib.utils.linalg import proj_col_stochastic
+    from hmm_lib.utils.math import proj_col_stochastic
     from hmm_lib.core.hmm import _stationary
 
     factor_groups = [[Os[n]] for n in range(len(Os))]
@@ -378,7 +367,7 @@ def align_channels_by_C(
     -------
     O_aligned : list of N (D, K) emission matrices with consistent labelling
     """
-    from hmm_lib.utils.linalg import als_update, build_A_from_OTpi
+    from hmm_lib.utils.cpd_ops import als_update
 
     N = len(O)
     K = O[0].shape[1]
@@ -386,7 +375,8 @@ def align_channels_by_C(
     # Compute normalised C_hat per channel
     C_hats = []
     for n in range(N):
-        A_n = build_A_from_OTpi(O[n], T, pi)
+        Tpi = T @ pi
+        A_n = O[n] @ np.diag(pi) @ T.T @ np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
         C_hat = als_update(P3[n], A_n, O[n])          # (D, K) ≈ O^(n) T
         norms = np.linalg.norm(C_hat, axis=0)
         norms = np.where(norms > 1e-15, norms, 1.0)
@@ -479,9 +469,6 @@ def align_T_to_O_consensus(
 
 
 # Backward-compatible alias
-align_T_to_O0 = align_T_to_O_consensus
-
-
 # ---------------------------------------------------------------------------
 # Ground-truth comparison (emission-based, one shared perm)
 # ---------------------------------------------------------------------------
@@ -539,6 +526,8 @@ def align_fit_result(
             O=O_aligned,
             pi=pi_aligned,
             loss_history=result.loss_history,
+            jpt_recon_history=result.jpt_recon_history,
+            jpt_recon_history_cpd=result.jpt_recon_history_cpd,
             T_delta_history=result.T_delta_history,
             O_delta_history=result.O_delta_history,
             n_iter=result.n_iter,
@@ -568,6 +557,8 @@ def align_fit_result(
         O=O_aligned,
         pi=pi_aligned,
         loss_history=result.loss_history,
+        jpt_recon_history=result.jpt_recon_history,
+        jpt_recon_history_cpd=result.jpt_recon_history_cpd,
         T_delta_history=result.T_delta_history,
         O_delta_history=result.O_delta_history,
         n_iter=result.n_iter,
@@ -575,15 +566,6 @@ def align_fit_result(
         elapsed_s=result.elapsed_s,
     )
 
-
-def align_fit_result_to_ground_truth(result, reference, method: str = "brute"):
-    """Alias: one shared emission-based perm vs ground-truth HMM (error checking only)."""
-    return align_fit_result(result, reference=reference, method=method)
-
-
-# ---------------------------------------------------------------------------
-# Legacy aliases (kept for backward compatibility)
-# ---------------------------------------------------------------------------
 
 def find_perm_O_to_T(O, T, pi, method="emission"):
     """
