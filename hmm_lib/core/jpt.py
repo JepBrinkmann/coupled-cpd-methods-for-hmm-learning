@@ -8,97 +8,368 @@ A third-order JPT P has entries:
     P[a, b, c] = P(y_{t-1} = a,  y_t = b,  y_{t+1} = c)
 
 estimated empirically as the normalised count of consecutive triplets
-(y_{t-1}, y_t, y_{t+1}) in a length-m sequence.
+(y_{t-1}, y_t, y_{t+1}) in a length-m sequence, or computed analytically
+from HMM parameters or CPD factors.
 """
 
 from __future__ import annotations
 
 import numpy as np
-from typing import List, Optional
+from dataclasses import dataclass, field
+from enum import Enum
+from tqdm import tqdm
+from typing import List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from hmm_lib.core.hmm import HMM
 
 
-def make_jpt(
-    data: List[np.ndarray],
-    D: int,
-    normalise: bool = True,
-) -> List[np.ndarray]:
+# ---------------------------------------------------------------------------
+# Types
+# ---------------------------------------------------------------------------
+
+class JPTKind(Enum):
+    """How a JPT was obtained."""
+    EMPIRICAL = "empirical"
+    ANALYTICAL = "analytical"
+
+
+# ---------------------------------------------------------------------------
+# JPT dataclass
+# ---------------------------------------------------------------------------
+
+@dataclass
+class JPT:
     """
-    Build empirical JPTs from multivariate observation data.
+    Joint Probability Tensor for one observation channel.
 
-    Parameters
+    Attributes
     ----------
-    data : list of N arrays, each shape (m,)
-        Discrete observations (integers in [0, D-1]) per channel.
-    D : int
-        Alphabet size.
-    normalise : bool
-        If True, each JPT sums to 1.  If False, return raw counts.
-
-    Returns
-    -------
-    jpts : list of N np.ndarray, each shape (D, D, D)
+    P : np.ndarray, shape (D, D, D)
+        Third-order joint distribution or count tensor.
+    kind : JPTKind
+        Whether ``P`` was sampled from data or computed analytically.
+    m : int, optional
+        Sequence length used for empirical estimation (if known).
     """
-    jpts = []
-    for obs in data:
-        jpts.append(_make_jpt_single(obs, D, normalise))
-    return jpts
+
+    P: np.ndarray
+    kind: JPTKind = JPTKind.EMPIRICAL
+    m: Optional[int] = None
+
+    def __post_init__(self):
+        if self.P.ndim != 3 or self.P.shape[0] != self.P.shape[1] != self.P.shape[2]:
+            raise ValueError(
+                f"JPT tensor must be cubic (D, D, D); got shape {self.P.shape}"
+            )
+
+    @property
+    def D(self) -> int:
+        return self.P.shape[0]
+
+    @property
+    def total(self) -> float:
+        return float(self.P.sum())
+
+    def unfold(self, mode: int) -> np.ndarray:
+        """Mode-n matricisation of ``P`` (see :func:`unfold`)."""
+        return unfold(self.P, mode)
+
+    def __repr__(self) -> str:
+        return (
+            f"JPT(D={self.D}, kind={self.kind.value}, "
+            f"sum={self.total:.6f}, m={self.m})"
+        )
 
 
-def make_jpt_single(
-    obs: np.ndarray,
-    D: int,
-    normalise: bool = True,
-) -> np.ndarray:
-    """Build a single JPT from one observation channel."""
-    return _make_jpt_single(obs, D, normalise)
+# ---------------------------------------------------------------------------
+# Multivariate collection
+# ---------------------------------------------------------------------------
 
-
-def _make_jpt_single(
-    obs: np.ndarray,
-    D: int,
-    normalise: bool,
-) -> np.ndarray:
+@dataclass
+class JPTSet:
     """
-    Internal: build a D×D×D JPT from a 1-D integer sequence.
+    Collection of N channel JPTs (one per observation channel).
 
-    Uses np.add.at for speed — avoids explicit Python loops over m.
+    Attributes
+    ----------
+    jpts : list of JPT
+        Per-channel joint probability tensors.
+    m : int, optional
+        Shared sequence length when JPTs are empirical.
     """
-    m = len(obs)
-    if m < 3:
-        raise ValueError(f"Sequence length {m} is too short; need at least 3.")
 
-    P = np.zeros((D, D, D), dtype=np.float64)
+    jpts: List[JPT] = field(default_factory=list)
+    m: Optional[int] = None
 
-    a = obs[:-2].astype(int)   # y_{t-1}
-    b = obs[1:-1].astype(int)  # y_t
-    c = obs[2:].astype(int)    # y_{t+1}
+    def __post_init__(self):
+        if self.jpts and not all(j.D == self.jpts[0].D for j in self.jpts):
+            raise ValueError("All channel JPTs must share the same alphabet size D")
 
-    # Vectorised accumulation using flat indices
-    flat_idx = a * D * D + b * D + c
-    np.add.at(P.ravel(), flat_idx, 1.0)
+    @property
+    def N(self) -> int:
+        return len(self.jpts)
 
-    if normalise:
-        total = P.sum()
-        if total > 0:
-            P /= total
+    @property
+    def D(self) -> int:
+        return self.jpts[0].D if self.jpts else 0
 
-    return P
+    def arrays(self) -> List[np.ndarray]:
+        return [j.P for j in self.jpts]
+
+    def stacked(self) -> np.ndarray:
+        return np.stack(self.arrays(), axis=0)
+
+    def sample(
+        self,
+        obs: List[np.ndarray],
+        D: int,
+        normalise: bool = True,
+    ) -> "JPTSet":
+        """
+        Replace each channel JPT with an empirical estimate from ``obs``.
+
+        Parameters
+        ----------
+        obs : list of N arrays, each shape (m,)
+            Discrete observations per channel.
+        D : int
+            Alphabet size.
+        normalise : bool
+            If True, each JPT sums to 1; otherwise return raw counts.
+
+        Returns
+        -------
+        self
+            Updated in place (for chaining).
+        """
+        if len(obs) != self.N:
+            raise ValueError(
+                f"Expected {self.N} observation sequences, got {len(obs)}"
+            )
+        for n, o in enumerate(obs):
+            self.jpts[n] = JPTBuilder.from_observations(o, D=D, normalise=normalise)
+        if obs:
+            self.m = len(obs[0])
+        return self
+
+    def __repr__(self) -> str:
+        return f"JPTSet(N={self.N}, D={self.D}, m={self.m})"
 
 
-def jpt_from_hmm(hmm, n: int = 0) -> np.ndarray:
+# ---------------------------------------------------------------------------
+# Construction helpers
+# ---------------------------------------------------------------------------
+
+class JPTBuilder:
     """
-    Convenience wrapper: return the analytical JPT for channel n.
-    Delegates to HMM.true_jpt.
+    Factory for building :class:`JPT` and :class:`JPTSet` objects.
+
+    All construction methods are static so the builder carries no state.
     """
-    return hmm.true_jpt(n)
+
+    @staticmethod
+    def sample_jpt(
+        obs: np.ndarray,
+        D: int,
+        normalise: bool = True,
+    ) -> np.ndarray:
+        """Build a D×D×D empirical JPT tensor from a 1-D observation sequence."""
+        m = len(obs)
+        if m < 3:
+            raise ValueError(f"Sequence length {m} is too short; need at least 3.")
+
+        P = np.zeros((D, D, D), dtype=np.float64)
+
+        a = obs[:-2].astype(int)   # y_{t-1}
+        b = obs[1:-1].astype(int)  # y_t
+        c = obs[2:].astype(int)    # y_{t+1}
+
+        flat_idx = a * D * D + b * D + c
+        np.add.at(P.ravel(), flat_idx, 1.0)
+
+        if normalise:
+            total = P.sum()
+            if total > 0:
+                P /= total
+
+        return P
+
+    @staticmethod
+    def _reconstruct_from_factors(
+        A: np.ndarray,
+        B: np.ndarray,
+        C: np.ndarray,
+        lam: np.ndarray,
+    ) -> np.ndarray:
+        """
+        Rank-K CP reconstruction with per-component weights:
+
+            P[a, b, c] = sum_k lam[k] A[a, k] B[b, k] C[c, k]
+        """
+        K = A.shape[1]
+        P = np.zeros((A.shape[0], B.shape[0], C.shape[0]), dtype=np.float64)
+        for k in range(K):
+            P += lam[k] * np.einsum("i,j,l->ijl", A[:, k], B[:, k], C[:, k])
+        return P
+
+    @staticmethod
+    def _factors_from_OTpi(
+        O: np.ndarray,
+        T: np.ndarray,
+        pi: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        CPD factors ``(A, B, C, lam)`` for one HMM channel.
+
+        ``A`` is the posterior backward factor
+        ``O diag(pi) T^T diag(T pi)^{-1}``; ``lam = pi`` scales the rank-1 terms.
+        """
+        lam = np.asarray(pi, dtype=np.float64)
+        Tpi = T @ lam
+        inv = np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
+        A = O @ np.diag(lam) @ T.T @ inv
+        B = O
+        C = O @ T
+        return A, B, C, lam
+
+    @staticmethod
+    def from_observations(
+        obs: np.ndarray,
+        D: Optional[int] = None,
+        normalise: bool = True,
+    ) -> JPT:
+        """
+        Empirical JPT from a discrete observation sequence.
+
+        Parameters
+        ----------
+        obs : np.ndarray, shape (m,)
+            Integer observations in ``[0, D-1]``.
+        D : int, optional
+            Alphabet size.  Inferred as ``max(obs) + 1`` when omitted.
+        normalise : bool
+            If True, divide by the total triplet count so ``P.sum() == 1``.
+        """
+        if D is None:
+            D = int(obs.max()) + 1
+        P = JPTBuilder.sample_jpt(obs, D, normalise)
+        return JPT(P=P, kind=JPTKind.EMPIRICAL, m=len(obs))
+
+    @staticmethod
+    def from_OTpi(
+        O: np.ndarray,
+        T: np.ndarray,
+        pi: np.ndarray,
+    ) -> JPT:
+        """
+        Analytical JPT from HMM parameters for one channel.
+
+        Computes
+
+            P[a, b, c] = sum_k pi[k] P(y_{t-1}=a | x_t=k) O[b,k] P(y_{t+1}=c | x_t=k)
+
+        via ``[[lam; A, B, C]]`` with ``lam = pi`` (matches :meth:`HMM.true_jpt`).
+        """
+        A, B, C, lam = JPTBuilder._factors_from_OTpi(O, T, pi)
+        return JPTBuilder.from_factors(A, B, C, lam)
+
+    @staticmethod
+    def from_factors(
+        A: np.ndarray,
+        B: np.ndarray,
+        C: np.ndarray,
+        lam: np.ndarray,
+    ) -> JPT:
+        """
+        Analytical JPT from weighted CPD factors.
+
+        Parameters
+        ----------
+        A, B, C : np.ndarray, each (D, K)
+            CP factor matrices for modes 1–3 (unweighted columns).
+        lam : np.ndarray, shape (K,)
+            Per-component weights:
+
+                P[a, b, c] = sum_k lam[k] A[a, k] B[b, k] C[c, k].
+        """
+        P = JPTBuilder._reconstruct_from_factors(A, B, C, lam)
+        return JPT(P=P, kind=JPTKind.ANALYTICAL)
+
+    @staticmethod
+    def from_hmm(hmm: "HMM", n: int = 0) -> JPT:
+        """Analytical JPT for channel ``n`` of a multivariate HMM."""
+        return JPTBuilder.from_OTpi(hmm.O[n], hmm.T, hmm.pi)
+
+    @staticmethod
+    def factors_from_OTpi(
+        O: np.ndarray,
+        T: np.ndarray,
+        pi: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """CPD factors ``(A, B, C, lam)`` for :meth:`from_OTpi` with ``lam = pi``."""
+        return JPTBuilder._factors_from_OTpi(O, T, pi)
+
+    @staticmethod
+    def empirical_set(
+        data: List[np.ndarray],
+        D: int,
+        normalise: bool = True,
+    ) -> JPTSet:
+        """Build one empirical JPT per channel from multivariate observations."""
+        jpts = [
+            JPTBuilder.from_observations(obs, D=D, normalise=normalise)
+            for obs in tqdm(data, desc="JPT empirical_set")
+        ]
+        m = len(data[0]) if data else None
+        return JPTSet(jpts=jpts, m=m)
+
+    @staticmethod
+    def analytical_set_from_hmm(hmm: "HMM") -> JPTSet:
+        """Analytical JPT for every channel of a multivariate HMM."""
+        return JPTSet(
+            jpts=[JPTBuilder.from_hmm(hmm, n) for n in range(hmm.N)],
+        )
+
+    @staticmethod
+    def analytical_set_from_OTpi(
+        O: List[np.ndarray],
+        T: np.ndarray,
+        pi: np.ndarray,
+    ) -> JPTSet:
+        """Analytical JPTs for all channels from shared ``(T, pi)``."""
+        return JPTSet(
+            jpts=[JPTBuilder.from_OTpi(On, T, pi) for On in O],
+        )
+
+    @staticmethod
+    def analytical_set_from_factors(
+        A: List[np.ndarray],
+        B: List[np.ndarray],
+        C: List[np.ndarray],
+        lam: np.ndarray | List[np.ndarray],
+    ) -> JPTSet:
+        """
+        Analytical JPTs from per-channel weighted CPD factors.
+
+        ``lam`` may be a single weight vector (broadcast to all channels) or
+        one vector per channel.
+        """
+        N = len(A)
+        lams = lam if isinstance(lam, list) else [lam] * N
+        if len(lams) != N:
+            raise ValueError(f"Expected {N} weight vectors, got {len(lams)}")
+        return JPTSet(
+            jpts=[
+                JPTBuilder.from_factors(A[n], B[n], C[n], lams[n])
+                for n in range(N)
+            ],
+        )
 
 
-def stack_jpts(jpts: List[np.ndarray]) -> np.ndarray:
-    """
-    Stack a list of N JPTs into a single (N, D, D, D) array.
-    """
-    return np.stack(jpts, axis=0)
-
+# ---------------------------------------------------------------------------
+# Tensor utilities
+# ---------------------------------------------------------------------------
 
 def unfold(P: np.ndarray, mode: int) -> np.ndarray:
     """

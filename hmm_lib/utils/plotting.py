@@ -24,6 +24,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 from matplotlib.colors import LogNorm
+from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 import seaborn as sns
 from typing import List, Optional, Dict, Tuple, Union
 
@@ -32,7 +33,10 @@ from typing import List, Optional, Dict, Tuple, Union
 # Style defaults
 # ---------------------------------------------------------------------------
 
-_PALETTE = ["#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0", "#00BCD4"]
+_PALETTE = [
+    "#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0", "#00BCD4",
+    "#795548", "#607D8B",
+]
 _CMAP_PROB  = "Blues"      # for probability matrices (0 to 1)
 _CMAP_DIFF  = "RdBu_r"    # for difference matrices
 _FIGSIZE_SINGLE = (10, 4)
@@ -312,6 +316,90 @@ def plot_convergence_multi(
     ax.set_title(title, fontsize=12, fontweight="bold")
     ax.legend(framealpha=0.9)
     _clean_axes(ax)
+    plt.tight_layout()
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+    return fig
+
+
+def plot_jpt_convergence_normalized(
+    histories_true_ref: Dict[str, List[float]],
+    histories_emp_ref: Dict[str, List[float]],
+    *,
+    floor_true: float,
+    xlabel: str = "Iteration",
+    ylabel: str = (
+        r"$\sum_n \|P_{\mathrm{ref}}^{(n)} - P_{\mathrm{rec}}^{(n)}\|_F"
+        r"\;/\; \sum_n \|P_{\mathrm{ref}}^{(n)}\|_F$"
+    ),
+    title_top: str = r"vs true $P$",
+    title_bottom: str = r"vs empirical $\hat P^{(m)}$",
+    floor_label: str = "Sampled JPT floor",
+    log_y: bool = True,
+    log_x: bool = True,
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Normalized HMM JPT mismatch over iterations (2×1 grid).
+
+    **Top** — ``histories_true_ref`` ($P_{\\mathrm{ref}} = P_{\\mathrm{true}}$).
+
+    **Bottom** — ``histories_emp_ref`` ($P_{\\mathrm{ref}} = \\hat P^{(m)}$);
+    dashed line at ``floor_true`` $= \\|\\hat P^{(m)} - P_{\\mathrm{true}}\\|/\\|P_{\\mathrm{true}}\\|$.
+
+    See ``docs/jpt_convergence_and_floor.md``.
+    """
+    fig, (ax_top, ax_bottom) = plt.subplots(
+        2, 1, figsize=figsize or (8, 9), sharex=True, sharey=True,
+    )
+
+    def _plot_panel(ax, histories, title, *, show_floor: bool = False):
+        for i, (name, hist) in enumerate(histories.items()):
+            if not hist:
+                continue
+            color = _PALETTE[i % len(_PALETTE)]
+            iters = np.arange(1, len(hist) + 1)
+            ax.plot(iters, hist, color=color, lw=1.8, label=name, alpha=0.9)
+        if show_floor:
+            ax.axhline(
+                floor_true, color="0.35", ls="--", lw=1.5,
+                label=floor_label,
+            )
+        if log_y:
+            vals = [v for h in histories.values() for v in h if v > 0]
+            if show_floor and floor_true > 0:
+                vals.append(floor_true)
+            if vals:
+                ax.set_yscale("log")
+        ax.set_ylabel(ylabel)
+        ax.set_title(title, fontsize=11, fontweight="bold")
+        ax.legend(framealpha=0.9, fontsize=8)
+        _clean_axes(ax)
+        ax.grid(True, which="both", ls=":", alpha=0.35)
+
+    _plot_panel(ax_top, histories_true_ref, title_top)
+    _plot_panel(ax_bottom, histories_emp_ref, title_bottom, show_floor=True)
+
+    if log_x:
+        max_len = max(
+            (
+                len(h)
+                for hist in (histories_true_ref, histories_emp_ref)
+                for h in hist.values() if h
+            ),
+            default=1,
+        )
+        if max_len >= 1:
+            for ax in fig.axes:
+                ax.set_xscale("log")
+
+    for ax in fig.axes:
+        ax.set_xlabel(xlabel)
     plt.tight_layout()
 
     if save_path:
@@ -803,12 +891,18 @@ def plot_benchmark_summary(
     figsize: Optional[Tuple] = None,
     show: bool = True,
     save_path: Optional[str] = None,
+    footnote: Optional[str] = None,
 ) -> plt.Figure:
     """
     Combined figure: error bars (left) + time bars (right).
+
+    Parameters
+    ----------
+    footnote :
+        Optional note drawn under the figure (e.g. why errors look similar).
     """
     fig, (ax1, ax2) = plt.subplots(
-        1, 2, figsize=figsize or (13, 5)
+        1, 2, figsize=figsize or (14, 5.8)
     )
     fig.suptitle(title, fontsize=13, fontweight="bold")
 
@@ -817,7 +911,22 @@ def plot_benchmark_summary(
     methods = list(error_dicts.keys())
     n_methods = len(methods)
     x = np.arange(len(keys))
-    width = 0.7 / n_methods
+    width = 0.72 / max(n_methods, 1)
+
+    all_vals = [
+        error_dicts[name].get(k, 0.0)
+        for name in methods
+        for k in keys
+    ]
+    ymax = max(all_vals) if all_vals else 1.0
+    ymax = max(ymax, 1e-12)
+    positive = [v for v in all_vals if v > 0]
+    ymin = min(positive) if positive else 1e-4
+    y0 = ymin * 0.5
+    y1 = ymax * 1.35
+
+    ax1.set_yscale("log")
+    ax1.set_ylim(y0, y1)
 
     for i, name in enumerate(methods):
         vals = [error_dicts[name].get(k, 0) for k in keys]
@@ -828,18 +937,26 @@ def plot_benchmark_summary(
             alpha=0.85, edgecolor="white",
         )
         for bar, v in zip(bars, vals):
+            if v <= 0:
+                continue
+            y_text = float(np.exp(0.5 * (np.log(y0) + np.log(v))))
             ax1.text(
                 bar.get_x() + bar.get_width() / 2,
-                bar.get_height() + 0.003,
-                f"{v:.3f}", ha="center", va="bottom", fontsize=7,
+                y_text,
+                f"{v:.3f}",
+                ha="center", va="center",
+                rotation=90,
+                fontsize=6.5,
+                color="black",
+                clip_on=True,
             )
 
     ax1.set_xticks(x)
     ax1.set_xticklabels([_key_label(k) for k in keys])
     ax1.set_ylabel("Normalised Frobenius error")
     ax1.set_title("Parameter Error")
-    ax1.legend(fontsize=8, framealpha=0.9)
-    ax1.set_ylim(0, ax1.get_ylim()[1] * 1.18)
+    ax1.legend(fontsize=7.5, framealpha=0.9, loc="best")
+    _set_plain_log_ticks(ax1)
     _clean_axes(ax1)
 
     # --- Time bars ---
@@ -848,19 +965,57 @@ def plot_benchmark_summary(
     colors = [_PALETTE[i % len(_PALETTE)] for i in range(len(t_methods))]
     bars = ax2.bar(t_methods, t_vals, color=colors, alpha=0.85,
                    edgecolor="white")
-    for bar, v in zip(bars, t_vals):
-        ax2.text(
-            bar.get_x() + bar.get_width() / 2,
-            bar.get_height() + max(t_vals) * 0.02,
-            f"{v:.2f}s", ha="center", va="bottom", fontsize=9,
-        )
-    if all(v > 0 for v in t_vals):
+    use_log_t = (
+        all(v > 0 for v in t_vals)
+        and (max(t_vals) / max(min(t_vals), 1e-12) > 5)
+    )
+    if use_log_t:
         ax2.set_yscale("log")
+        t0 = min(t_vals) * 0.45
+        t1 = max(t_vals) * 1.35
+        ax2.set_ylim(t0, t1)
+        for bar, v in zip(bars, t_vals):
+            y_text = float(np.exp(0.5 * (np.log(t0) + np.log(v))))
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2,
+                y_text,
+                f"{v:.2f}s",
+                ha="center", va="center",
+                rotation=90,
+                fontsize=8,
+                color="black",
+                clip_on=True,
+            )
+        _set_plain_log_ticks(ax2)
+    else:
+        for bar, v in zip(bars, t_vals):
+            ax2.text(
+                bar.get_x() + bar.get_width() / 2,
+                max(v, 0) * 0.5,
+                f"{v:.2f}s",
+                ha="center", va="center",
+                rotation=90,
+                fontsize=8,
+                color="black",
+                clip_on=True,
+            )
     ax2.set_ylabel("Time (s)")
     ax2.set_title("Computation Time")
+    ax2.tick_params(axis="x", labelrotation=25)
     _clean_axes(ax2)
 
-    plt.tight_layout()
+    if footnote:
+        fig.text(
+            0.5, 0.01, footnote,
+            ha="center", va="bottom", fontsize=8.5,
+            style="italic", wrap=True,
+            bbox=dict(boxstyle="round,pad=0.35", facecolor="wheat",
+                      alpha=0.55, edgecolor="0.7"),
+        )
+        fig.tight_layout(rect=(0, 0.10, 1, 1))
+    else:
+        plt.tight_layout()
+
     if save_path:
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     if show:
@@ -871,6 +1026,37 @@ def plot_benchmark_summary(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _plain_log_tick(val, _pos=None) -> str:
+    """Format log-axis ticks as plain decimals (0.001, 0.01, 1, …)."""
+    if val is None or not np.isfinite(val) or val <= 0:
+        return ""
+    if val >= 1000:
+        return f"{val:.0f}"
+    if val >= 1:
+        rounded = round(val)
+        if abs(val - rounded) < 1e-9 * val:
+            return str(int(rounded))
+        return f"{val:.3g}"
+    decimals = max(0, int(np.ceil(-np.log10(val))))
+    text = f"{val:.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _set_plain_log_ticks(ax) -> None:
+    ax.yaxis.set_major_locator(
+        LogLocator(base=10.0, subs=(1.0, 2.0, 5.0), numticks=16)
+    )
+    ax.yaxis.set_major_formatter(FuncFormatter(_plain_log_tick))
+    ax.yaxis.set_minor_locator(
+        LogLocator(base=10.0, subs=np.arange(2, 10), numticks=40)
+    )
+    ax.yaxis.set_minor_formatter(NullFormatter())
+    ax.tick_params(axis="y", which="major", labelsize=8)
+    ax.grid(True, which="major", axis="y", ls=":", alpha=0.35)
+
 
 def _key_label(k: str) -> str:
     labels = {

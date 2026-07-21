@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 from dataclasses import dataclass, field
+from tqdm import tqdm
 from typing import List, Optional
 
 
@@ -213,28 +214,16 @@ class HMM:
                                     * P(y_{t+1}=c | x_t=k),
 
         so ``P.sum() == 1`` (up to floating-point noise) and the tensor is
-        directly comparable to an empirical JPT produced by ``make_jpt``.
+        directly comparable to an empirical JPT from
+        :meth:`~hmm_lib.core.jpt.JPTBuilder.from_observations`.
 
-        Under the (assumed) stationary distribution pi we have T @ pi = pi
-        so the reverse-time factor simplifies to
+        Decomposed as ``[[lam; A, B, C]]`` with ``lam = pi`` and
 
-            A_correct[a, k] = (O[n] diag(pi) T^T)[a, k],
-
-        whose columns sum to ``pi[k]``.  The decomposition is therefore a
-        proper lambda-weighted CPD with lambda = pi absorbed into the
-        first factor.
+            A = O diag(pi) T^T diag(T pi)^{-1}
+            B = O,  C = O T.
         """
-        On = self.O[n]
-        D, K = self.D, self.K
-
-        A_correct = On @ np.diag(self.pi) @ self.T.T   # (D, K)
-        B = On                                         # (D, K)
-        C = On @ self.T                                # (D, K)
-
-        P = np.zeros((D, D, D))
-        for k in range(K):
-            P += np.einsum("i,j,l->ijl", A_correct[:, k], B[:, k], C[:, k])
-        return P
+        from hmm_lib.core.jpt import JPTBuilder
+        return JPTBuilder.from_hmm(self, n).P
 
     def __repr__(self) -> str:
         return (
@@ -276,14 +265,14 @@ def sample_hmm(
     # Sample hidden state sequence
     states = np.empty(m, dtype=int)
     states[0] = rng.choice(K, p=hmm.pi)
-    for t in range(1, m):
+    for t in tqdm(range(1, m), desc="sample_hmm states"):
         states[t] = rng.choice(K, p=hmm.T[:, states[t - 1]])
 
     # Sample observations per channel
     data = []
     for n in range(N):
         obs = np.empty(m, dtype=int)
-        for t in range(m):
+        for t in tqdm(range(m), desc=f"sample_hmm obs ch{n}", leave=False):
             obs[t] = rng.choice(D, p=hmm.O[n][:, states[t]])
         data.append(obs)
 
@@ -312,7 +301,7 @@ def sample_hmm_fast(
     states = np.empty(m, dtype=np.int32)
     u = rng.random(m)
     states[0] = np.searchsorted(pi_cum, u[0])
-    for t in range(1, m):
+    for t in tqdm(range(1, m), desc="sample_hmm_fast states"):
         states[t] = np.searchsorted(T_cum[:, states[t - 1]], u[t])
 
     # Sample observations
@@ -320,10 +309,9 @@ def sample_hmm_fast(
     for n in range(N):
         O_cum = np.cumsum(hmm.O[n], axis=0)   # (D, K)
         u_obs = rng.random(m)
-        obs = np.array([
-            np.searchsorted(O_cum[:, states[t]], u_obs[t])
-            for t in range(m)
-        ], dtype=np.int32)
+        obs = np.empty(m, dtype=np.int32)
+        for t in tqdm(range(m), desc=f"sample_hmm_fast obs ch{n}", leave=False):
+            obs[t] = np.searchsorted(O_cum[:, states[t]], u_obs[t])
         data.append(obs)
 
     return data
