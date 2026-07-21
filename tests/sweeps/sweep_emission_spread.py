@@ -2,10 +2,10 @@
 tests.sweeps.sweep_emission_spread
 ----------------------------------
 Vary emission_spread (emission concentration) and plot total HMM error for
-Uncoupled, Coupled, and cold-start HardCoupled.
+Uncoupled, Coupled, and cold-start PINV_BCD.
 
-Hard regime (low spread) is where HardCoupled collapses; this sweep shows
-where Coupled becomes stable relative to HardCoupled.
+Hard regime (low spread) is where PINV_BCD collapses; this sweep shows
+where Coupled becomes stable relative to PINV_BCD.
 
 Usage::
 
@@ -28,6 +28,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 from tests.common.sweep_common import (
     configure_matplotlib, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
+    add_bw_cli_args, bw_kwargs_from_args,
 )
 
 
@@ -47,13 +48,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--epsilon", type=float, default=0.1)
     p.add_argument("--hard-lambda-T", type=float, default=0.0,
                    dest="hard_lambda_T",
-                   help="Optional λ_T on HardCoupled (0 = none).")
+                   help="Optional λ_T on PINV_BCD (0 = none).")
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"], default="errorbar")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -86,6 +88,7 @@ def main() -> None:
         base_config=base_config,
         override_param="emission_spread",
         show_progress=not args.no_progress,
+        **bw_kwargs_from_args(args),
     )
     print()
     print_sweep_table("spread", values, summary)

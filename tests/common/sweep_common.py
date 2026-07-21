@@ -7,13 +7,14 @@ These helpers:
  - generate a random multivariate HMM with controllable epsilon and
    emission_spread,
  - sample observations and build empirical JPTs,
- - fit all CP-based solvers (Uncoupled, Coupled, HardCoupled, StructuredHardCoupled)
-
-Baum-Welch is intentionally NOT included here -- it is too slow for sweeps.
+ - fit all CP-based solvers (Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, Structured_BCD)
+ - optionally fit Baum–Welch multistream (``--include-bw``); off by default
+   because it is much slower than the CPD methods.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import time
 from dataclasses import dataclass
@@ -26,14 +27,16 @@ from tests.common.import_path import ensure_project_root
 
 ensure_project_root()
 
-from hmm_lib import HMM, make_jpt
+from hmm_lib import HMM, JPTBuilder
 from hmm_lib.core.hmm import sample_hmm, sample_hmm_fast
 from hmm_lib.solvers import (
-    UncoupledCPD, CoupledCPD, HardCoupledCPD,
-    HardCoupledNNLS, HardCoupledMirrorCPD, StructuredHardCoupledCPD,
+    UncoupledCPD, CoupledCPD, Coupled_ALS_NNLS_CPD,
+    PINV_BCD_CPD, NNLS_BCD_CPD, Mirror_BCD_CPD, Structured_BCD_CPD,
+    BaumWelch,
 )
-from hmm_lib.utils.permutation import align_fit_result_to_ground_truth
+from hmm_lib.utils.permutation import align_fit_result
 from hmm_lib.utils.metrics import hmm_error
+from hmm_lib.utils.cpd_ops import DEFAULT_COUPLED_ALPHA
 
 
 # Shared fixed-problem defaults (each sweep script omits its swept axis).
@@ -49,20 +52,23 @@ SWEEP_DEFAULT_RUNS = 20
 
 # Method names in a fixed display order (standard CP comparison).
 CP_METHODS: Tuple[str, ...] = (
-    "Uncoupled", "Coupled", "HardCoupled", "StructuredHardCoupled",
+    "Uncoupled", "Coupled", "Coupled_ALS_NNLS", "PINV_BCD", "Structured_BCD",
 )
 
-# Hard-coupled solver variants (no warm-start; fair cold-start comparison).
+# Optional classical baseline (multistream shared-T EM).
+BW_METHOD = "BW_multistream"
+
+# BCD solver variants (no warm-start; fair cold-start comparison).
 HARD_VARIANT_METHODS: Tuple[str, ...] = (
     "Coupled",
-    "Hard",
-    "HardLambda",
-    "HardNNLS",
-    "HardMirror",
-    "Structured",
+    "PINV_BCD",
+    "PINV_BCD_Lambda",
+    "NNLS_BCD",
+    "Mirror_BCD",
+    "Structured_BCD",
 )
 
-# Default λ_T grid for spread × lambda sweeps (HardCoupled Tikhonov strength).
+# Default λ_T grid for spread × lambda sweeps (PINV_BCD Tikhonov strength).
 DEFAULT_LAMBDA_T_VALUES: Tuple[float, ...] = (
     1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0,
 )
@@ -70,20 +76,58 @@ DEFAULT_LAMBDA_T_VALUES: Tuple[float, ...] = (
 _DEFAULT_PALETTE = {
     "Uncoupled":      "#1f77b4",
     "Coupled":        "#d62728",
-    "HardCoupled":    "#2ca02c",
-    "StructuredHardCoupled": "#17becf",
-    "Hard":           "#2ca02c",
-    "HardLambda":     "#9467bd",
-    "HardRidge":      "#9467bd",  # legacy alias
-    "HardNNLS":       "#ff7f0e",
-    "HardMirror":     "#8c564b",
-    "Structured":     "#17becf",
+    "Coupled_ALS_NNLS": "#e377c2",
+    "PINV_BCD":        "#2ca02c",
+    "Structured_BCD":  "#17becf",
+    "PINV_BCD_Lambda":  "#9467bd",
+    "PINV_BCD_Ridge":   "#9467bd",  # legacy alias
+    "NNLS_BCD":        "#ff7f0e",
+    "Mirror_BCD":      "#8c564b",
+    BW_METHOD:         "#00BCD4",
 }
 
 
-def cp_method_palette() -> Dict[str, str]:
-    """Colour map for the four standard CP comparison methods."""
-    return {m: _DEFAULT_PALETTE[m] for m in CP_METHODS}
+def with_optional_bw(
+    methods: Tuple[str, ...],
+    include_bw: bool,
+) -> Tuple[str, ...]:
+    """Append ``BW_multistream`` when requested (idempotent)."""
+    if not include_bw or BW_METHOD in methods:
+        return methods
+    return methods + (BW_METHOD,)
+
+
+def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Optional Baum–Welch multistream baseline flags for sweep scripts."""
+    g = parser.add_argument_group("Baum–Welch (optional baseline)")
+    g.add_argument(
+        "--include-bw", action="store_true",
+        help="Also fit multistream Baum–Welch (shared T, product emissions). "
+             "Much slower; off by default.",
+    )
+    g.add_argument(
+        "--bw-max-iter", type=int, default=100,
+        help="Max EM iterations for BW_multistream (default 100).",
+    )
+    g.add_argument(
+        "--bw-max-samples", type=int, default=None,
+        help="Cap BW sequence length (default: use full sweep m).",
+    )
+
+
+def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
+    """Extract BW options from a parsed argparse namespace."""
+    return dict(
+        include_bw=bool(getattr(args, "include_bw", False)),
+        bw_max_iter=int(getattr(args, "bw_max_iter", 100)),
+        bw_max_samples=getattr(args, "bw_max_samples", None),
+    )
+
+
+def cp_method_palette(include_bw: bool = False) -> Dict[str, str]:
+    """Colour map for the standard CP comparison methods (+ optional BW)."""
+    methods = with_optional_bw(CP_METHODS, include_bw)
+    return {m: _DEFAULT_PALETTE[m] for m in methods if m in _DEFAULT_PALETTE}
 
 
 def format_lambda_T(lam: float) -> str:
@@ -97,22 +141,22 @@ def format_lambda_T(lam: float) -> str:
     return f"{lam:g}"
 
 
-def hard_lambda_method_name(lam: float) -> str:
-    """Display name for HardCoupled at a fixed λ_T."""
-    return f"Hard λ={format_lambda_T(lam)}"
+def pinv_bcd_lambda_method_name(lam: float) -> str:
+    """Display name for PINV_BCD at a fixed λ_T."""
+    return f"PINV_BCD λ={format_lambda_T(lam)}"
 
 
-def structured_lambda_method_name(lam: float) -> str:
-    """Display name for StructuredHardCoupled at a fixed λ_T."""
-    return f"Structured λ={format_lambda_T(lam)}"
+def structured_bcd_lambda_method_name(lam: float) -> str:
+    """Display name for Structured_BCD at a fixed λ_T."""
+    return f"Structured_BCD λ={format_lambda_T(lam)}"
 
 
 def spread_lambda_methods(
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
 ) -> Tuple[str, ...]:
-    """Uncoupled, Coupled, StructuredHardCoupled, plus HardCoupled per λ_T."""
-    return ("Uncoupled", "Coupled", "StructuredHardCoupled") + tuple(
-        hard_lambda_method_name(lam) for lam in lambda_values
+    """Uncoupled, Coupled, Structured_BCD, plus PINV_BCD per λ_T."""
+    return ("Uncoupled", "Coupled", "Structured_BCD") + tuple(
+        pinv_bcd_lambda_method_name(lam) for lam in lambda_values
     )
 
 
@@ -126,14 +170,14 @@ def spread_lambda_structured_methods(
 def build_spread_lambda_palette(
     methods: Tuple[str, ...],
 ) -> Dict[str, str]:
-    """Blue/red baselines; viridis shades for Hard λ=* curves."""
+    """Blue/red baselines; viridis shades for PINV_BCD λ=* curves."""
     import matplotlib.cm as cm
 
     palette = dict(_DEFAULT_PALETTE)
-    hard = [m for m in methods if m.startswith("Hard λ=")]
+    pinv_lam = [m for m in methods if m.startswith("PINV_BCD λ=")]
     cmap = cm.get_cmap("viridis")
-    for i, m in enumerate(hard):
-        palette[m] = cmap(i / max(len(hard) - 1, 1))
+    for i, m in enumerate(pinv_lam):
+        palette[m] = cmap(i / max(len(pinv_lam) - 1, 1))
     return palette
 
 
@@ -166,11 +210,14 @@ def make_problem(
     epsilon: float = 0.1,
     emission_spread: float = 2.0,
     seed: Optional[int] = None,
-) -> Tuple[HMM, List[np.ndarray]]:
+) -> Tuple[HMM, List[np.ndarray], List[np.ndarray]]:
     """
-    Generate a random HMM and the empirical JPTs from a length-m sample.
+    Generate a random HMM, sample length-m sequences, and build empirical JPTs.
 
-    Uses ``sample_hmm_fast`` for m >= 100k, ``sample_hmm`` otherwise.
+    Returns
+    -------
+    hmm, jpts, data
+        ``data`` is the raw per-channel observation list (needed for Baum–Welch).
     """
     rng = np.random.default_rng(seed)
     hmm = HMM.random(
@@ -181,8 +228,67 @@ def make_problem(
     )
     sampler = sample_hmm_fast if m >= 100_000 else sample_hmm
     data = sampler(hmm, m=m, rng=rng)
-    jpts = make_jpt(data, D=D)
-    return hmm, jpts
+    jpts = JPTBuilder.empirical_set(data, D=D).arrays()
+    return hmm, jpts, data
+
+
+def _score_aligned(
+    name: str,
+    res,
+    hmm: HMM,
+    perm_method: str,
+) -> TrialResult:
+    aligned = align_fit_result(res, hmm, method=perm_method)
+    err = hmm_error(hmm, aligned)
+    return TrialResult(
+        method=name,
+        total_err=err["total"],
+        T_err=err["T"],
+        O_err=err["O"],
+        elapsed_s=res.elapsed_s,
+        n_iter=res.n_iter,
+    )
+
+
+def fit_bw_multistream(
+    data: List[np.ndarray],
+    D: int,
+    K: int,
+    seed: Optional[int] = None,
+    max_iter: int = 100,
+    max_samples: Optional[int] = None,
+) -> "FitResult":
+    """Fit multistream Baum–Welch (shared T, product categorical emissions)."""
+    return BaumWelch(
+        K=K,
+        max_iter=max_iter,
+        mode="multistream",
+        rng=np.random.default_rng(seed),
+        verbose=False,
+    ).fit(data, D=D, max_samples=max_samples)
+
+
+def _maybe_bw_trial(
+    out: List[TrialResult],
+    hmm: HMM,
+    data: Optional[List[np.ndarray]],
+    *,
+    include_bw: bool,
+    seed: Optional[int],
+    perm_method: str,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
+) -> List[TrialResult]:
+    if not include_bw:
+        return out
+    if data is None:
+        raise ValueError("include_bw=True requires raw observation ``data``")
+    res = fit_bw_multistream(
+        data, D=hmm.D, K=hmm.K, seed=seed,
+        max_iter=bw_max_iter, max_samples=bw_max_samples,
+    )
+    out.append(_score_aligned(BW_METHOD, res, hmm, perm_method))
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -200,24 +306,24 @@ def fit_cp_methods(
     hard_init: str = "identity_perturbed",
     hard_init_epsilon: float = 0.1,
     hard_warm_start: bool = False,
-    structured_alpha: float = 0.05,
+    structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, Coupled, HardCoupled, and StructuredHardCoupled CPDs.
+    Fit Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD CPDs.
 
-    HardCoupled and StructuredHardCoupled default to **cold start**
+    PINV_BCD and Structured_BCD default to **cold start**
     (``hard_warm_start=False``). Pass ``hard_warm_start=True`` to initialize
-    both from the Coupled fit.
+    them from the Coupled fit.
 
     ``perm_method`` controls internal (cross-channel) state alignment for
-    Uncoupled, Coupled, HardCoupled, and StructuredHardCoupled.
+    Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD.
     Brute-force K! search is exact but costs O(K! * K^2) per call, which
     becomes prohibitive at K >= 7.  When ``perm_method`` is None we default
     to 'brute' for K <= 6 and 'hungarian' (O(K^3)) otherwise.
 
-    ``align_signal`` selects the cross-channel matching signal for both
-    HardCoupled and StructuredHardCoupled: ``'T'`` (per-channel transition
+    ``align_signal`` selects the cross-channel matching signal for
+    PINV_BCD and Structured_BCD: ``'T'`` (per-channel transition
     estimates) or ``'pi'`` (stationary distribution of each estimate).
     """
     if perm_method is None:
@@ -225,6 +331,7 @@ def fit_cp_methods(
 
     rng_u = np.random.default_rng(seed)
     rng_c = np.random.default_rng(seed)
+    rng_a = np.random.default_rng(seed)
     rng_h = np.random.default_rng(seed)
     rng_s = np.random.default_rng(seed)
 
@@ -240,14 +347,20 @@ def fit_cp_methods(
         K=K, max_iter=max_iter, tol=tol,
         init=hard_init, init_epsilon=hard_init_epsilon,
     )
-    r_h = HardCoupledCPD(
+    r_a = Coupled_ALS_NNLS_CPD(
+        K=K, max_iter=max_iter, tol=tol,
+        rng=rng_a, alpha=structured_alpha,
+        warm_start=r_c if hard_warm_start else None,
+        lambda_T=hard_lambda_T,
+    ).fit(jpts)
+    r_h = PINV_BCD_CPD(
         rng=rng_h, **hard_kw,
         warm_start=r_c if hard_warm_start else None,
         lambda_T=hard_lambda_T,
         perm_method=perm_method,
         align_signal=align_signal,
     ).fit(jpts)
-    r_s = StructuredHardCoupledCPD(
+    r_s = Structured_BCD_CPD(
         rng=rng_s, **hard_kw,
         warm_start=r_c if hard_warm_start else None,
         lambda_T=0.0, alpha=structured_alpha,
@@ -257,8 +370,9 @@ def fit_cp_methods(
     return {
         "Uncoupled": r_u,
         "Coupled": r_c,
-        "HardCoupled": r_h,
-        "StructuredHardCoupled": r_s,
+        "Coupled_ALS_NNLS": r_a,
+        "PINV_BCD": r_h,
+        "Structured_BCD": r_s,
     }
 
 
@@ -273,10 +387,14 @@ def trial_errors(
     hard_init: str = "identity_perturbed",
     hard_init_epsilon: float = 0.1,
     hard_warm_start: bool = False,
-    structured_alpha: float = 0.05,
+    structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
+    data: Optional[List[np.ndarray]] = None,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
 ) -> List[TrialResult]:
-    """Fit all CP methods, GT-align, and return per-method error stats."""
+    """Fit all CP methods (and optional BW), GT-align, return error stats."""
     if perm_method is None:
         perm_method = "brute" if hmm.K <= 6 else "hungarian"
 
@@ -291,22 +409,15 @@ def trial_errors(
         structured_alpha=structured_alpha,
         align_signal=align_signal,
     )
-    out: List[TrialResult] = []
-    for name in CP_METHODS:
-        res = results[name]
-        aligned = align_fit_result_to_ground_truth(
-            res, hmm, method=perm_method,
-        )
-        err = hmm_error(hmm, aligned)
-        out.append(TrialResult(
-            method=name,
-            total_err=err["total"],
-            T_err=err["T"],
-            O_err=err["O"],
-            elapsed_s=res.elapsed_s,
-            n_iter=res.n_iter,
-        ))
-    return out
+    out: List[TrialResult] = [
+        _score_aligned(name, results[name], hmm, perm_method)
+        for name in CP_METHODS
+    ]
+    return _maybe_bw_trial(
+        out, hmm, data,
+        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -345,9 +456,9 @@ def fit_hard_variants(
     init_epsilon: float = 0.1,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Coupled (baseline) and four cold-start HardCoupled variants.
+    Fit Coupled (baseline) and cold-start BCD variants.
 
-    All Hard* solvers use identity-perturbed init and **no warm-start**.
+    All BCD solvers use identity-perturbed init and **no warm-start**.
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "hungarian"
@@ -365,11 +476,11 @@ def fit_hard_variants(
         K=K, max_iter=max_iter, tol=tol, rng=rng_h,
         init=init, init_epsilon=init_epsilon, warm_start=None,
     )
-    r_hard = HardCoupledCPD(**base_kw, lambda_T=0.0, perm_method=perm_method).fit(jpts)
-    r_lam = HardCoupledCPD(**base_kw, lambda_T=lambda_T, perm_method=perm_method).fit(jpts)
-    r_nnls = HardCoupledNNLS(**base_kw, lambda_T=0.0).fit(jpts)
-    r_mirror = HardCoupledMirrorCPD(**base_kw, lambda_T=0.0).fit(jpts)
-    r_struct = StructuredHardCoupledCPD(
+    r_hard = PINV_BCD_CPD(**base_kw, lambda_T=0.0, perm_method=perm_method).fit(jpts)
+    r_lam = PINV_BCD_CPD(**base_kw, lambda_T=lambda_T, perm_method=perm_method).fit(jpts)
+    r_nnls = NNLS_BCD_CPD(**base_kw, lambda_T=0.0).fit(jpts)
+    r_mirror = Mirror_BCD_CPD(**base_kw, lambda_T=0.0).fit(jpts)
+    r_struct = Structured_BCD_CPD(
         K=K, max_iter=max_iter, tol=tol, rng=rng_s,
         init=init, init_epsilon=init_epsilon, warm_start=None,
         lambda_T=0.0, perm_method=perm_method,
@@ -377,11 +488,11 @@ def fit_hard_variants(
 
     return {
         "Coupled": r_c,
-        "Hard": r_hard,
-        "HardLambda": r_lam,
-        "HardNNLS": r_nnls,
-        "HardMirror": r_mirror,
-        "Structured": r_struct,
+        "PINV_BCD": r_hard,
+        "PINV_BCD_Lambda": r_lam,
+        "NNLS_BCD": r_nnls,
+        "Mirror_BCD": r_mirror,
+        "Structured_BCD": r_struct,
     }
 
 
@@ -393,9 +504,13 @@ def trial_hard_variant_errors(
     tol: float = 1e-15,
     perm_method: Optional[str] = None,
     lambda_T: float = 0.1,
+    data: Optional[List[np.ndarray]] = None,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
     **kwargs,
 ) -> List[TrialResult]:
-    """GT-align and score each hard variant."""
+    """GT-align and score each hard variant (+ optional BW)."""
     if perm_method is None:
         perm_method = "brute" if hmm.K <= 6 else "hungarian"
 
@@ -404,20 +519,15 @@ def trial_hard_variant_errors(
         max_iter=max_iter, tol=tol,
         perm_method=perm_method, lambda_T=lambda_T,
     )
-    out: List[TrialResult] = []
-    for name in HARD_VARIANT_METHODS:
-        res = results[name]
-        aligned = align_fit_result_to_ground_truth(res, hmm, method=perm_method)
-        err = hmm_error(hmm, aligned)
-        out.append(TrialResult(
-            method=name,
-            total_err=err["total"],
-            T_err=err["T"],
-            O_err=err["O"],
-            elapsed_s=res.elapsed_s,
-            n_iter=res.n_iter,
-        ))
-    return out
+    out: List[TrialResult] = [
+        _score_aligned(name, results[name], hmm, perm_method)
+        for name in HARD_VARIANT_METHODS
+    ]
+    return _maybe_bw_trial(
+        out, hmm, data,
+        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+    )
 
 
 def fit_spread_lambda_comparison(
@@ -430,11 +540,11 @@ def fit_spread_lambda_comparison(
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
     init: str = "identity_perturbed",
     init_epsilon: float = 0.1,
-    structured_alpha: float = 0.05,
+    structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, Coupled, StructuredHardCoupled (λ_T=0), and HardCoupled
+    Fit Uncoupled, Coupled, Structured_BCD (λ_T=0), and PINV_BCD
     at each λ_T (cold start, no warm-start).
     """
     if perm_method is None:
@@ -467,10 +577,10 @@ def fit_spread_lambda_comparison(
     out: Dict[str, "FitResult"] = {
         "Uncoupled": r_u,
         "Coupled": r_c,
-        "StructuredHardCoupled": StructuredHardCoupledCPD(**struct_kw).fit(jpts),
+        "Structured_BCD": Structured_BCD_CPD(**struct_kw).fit(jpts),
     }
     for lam in lambda_values:
-        out[hard_lambda_method_name(lam)] = HardCoupledCPD(
+        out[pinv_bcd_lambda_method_name(lam)] = PINV_BCD_CPD(
             **base_kw, lambda_T=lam,
             perm_method=perm_method, align_signal=align_signal,
         ).fit(jpts)
@@ -487,7 +597,7 @@ def fit_spread_lambda_structured_comparison(
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
     init: str = "identity_perturbed",
     init_epsilon: float = 0.1,
-    alpha: float = 0.05,
+    alpha: float = DEFAULT_COUPLED_ALPHA,
     use_nnls_O: bool = False,
     align_signal: str = "T",
     **kwargs,
@@ -510,10 +620,14 @@ def trial_spread_lambda_errors(
     tol: float = 1e-15,
     perm_method: Optional[str] = None,
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
-    structured_alpha: float = 0.05,
+    structured_alpha: float = DEFAULT_COUPLED_ALPHA,
+    data: Optional[List[np.ndarray]] = None,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
     **kwargs,
 ) -> List[TrialResult]:
-    """GT-align and score Uncoupled, Coupled, HardCoupled at each λ_T."""
+    """GT-align and score Uncoupled, Coupled, PINV_BCD at each λ_T (+ optional BW)."""
     if perm_method is None:
         perm_method = "brute" if hmm.K <= 6 else "hungarian"
 
@@ -526,20 +640,15 @@ def trial_spread_lambda_errors(
         structured_alpha=structured_alpha,
         **{k: v for k, v in kwargs.items() if k in ("init", "init_epsilon")},
     )
-    out: List[TrialResult] = []
-    for name in methods:
-        res = results[name]
-        aligned = align_fit_result_to_ground_truth(res, hmm, method=perm_method)
-        err = hmm_error(hmm, aligned)
-        out.append(TrialResult(
-            method=name,
-            total_err=err["total"],
-            T_err=err["T"],
-            O_err=err["O"],
-            elapsed_s=res.elapsed_s,
-            n_iter=res.n_iter,
-        ))
-    return out
+    out: List[TrialResult] = [
+        _score_aligned(name, results[name], hmm, perm_method)
+        for name in methods
+    ]
+    return _maybe_bw_trial(
+        out, hmm, data,
+        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+    )
 
 
 def trial_spread_lambda_structured_errors(
@@ -550,8 +659,12 @@ def trial_spread_lambda_structured_errors(
     tol: float = 1e-15,
     perm_method: Optional[str] = None,
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
-    alpha: float = 0.05,
+    alpha: float = DEFAULT_COUPLED_ALPHA,
     use_nnls_O: bool = False,
+    data: Optional[List[np.ndarray]] = None,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
     **kwargs,
 ) -> List[TrialResult]:
     """GT-align and score spread×λ sweep methods (Structured at λ_T=0)."""
@@ -559,6 +672,8 @@ def trial_spread_lambda_structured_errors(
         hmm, jpts, seed=seed, max_iter=max_iter, tol=tol,
         perm_method=perm_method, lambda_values=lambda_values,
         structured_alpha=alpha,
+        data=data, include_bw=include_bw,
+        bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
         **{k: v for k, v in kwargs.items() if k in ("init", "init_epsilon")},
     )
 
@@ -636,7 +751,7 @@ def aggregate_sweep(
     Reduce raw trial results into per-method summary statistics.
     """
     if methods is None:
-        methods = CP_METHODS
+        methods = tuple(results.keys())
     V = len(sweep_values)
     summary: Dict[str, Dict[str, np.ndarray]] = {}
     for method in methods:
@@ -712,7 +827,7 @@ def print_sweep_table(
 ) -> None:
     """Print a compact mean +/- std table over the sweep."""
     if methods is None:
-        methods = CP_METHODS
+        methods = tuple(summary.keys())
     header = f"{param_name:>10s} | " + " | ".join(
         f"{m:>22s}" for m in methods
     )
@@ -751,21 +866,28 @@ def run_sweep(
     seeds: Optional[List[int]] = None,
     verbose: bool = True,
     show_progress: bool = True,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     For each value in ``sweep_values``, set ``base_config[override_param] = v``,
     run ``n_trials`` independent random HMMs and fit all CP methods, then
     aggregate the per-method totals.
+
+    Pass ``include_bw=True`` to also fit multistream Baum–Welch on the same
+    sampled sequences (optional; much slower).
     """
     if seeds is None:
         seeds = list(range(n_trials))
     assert len(seeds) >= n_trials, "Need at least n_trials seeds."
 
+    methods = with_optional_bw(CP_METHODS, include_bw)
     raw: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in CP_METHODS
+        m: {i: [] for i in range(len(sweep_values))} for m in methods
     }
     raw_time: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in CP_METHODS
+        m: {i: [] for i in range(len(sweep_values))} for m in methods
     }
 
     total = len(sweep_values) * n_trials
@@ -781,20 +903,24 @@ def run_sweep(
         cfg[override_param] = v
         problem_cfg, solver_cfg = _split_config(cfg)
         for j in range(n_trials):
-            hmm, jpts = make_problem(seed=seeds[j], **problem_cfg)
+            hmm, jpts, data = make_problem(seed=seeds[j], **problem_cfg)
             trials = trial_errors(
                 hmm, jpts, seed=seeds[j],
                 max_iter=solver_cfg.get("max_iter", 500),
                 tol=solver_cfg.get("tol", 1e-15),
                 hard_lambda_T=solver_cfg.get("hard_lambda_T", 0.0),
+                data=data,
+                include_bw=include_bw,
+                bw_max_iter=bw_max_iter,
+                bw_max_samples=bw_max_samples,
             )
             for tr in trials:
                 raw[tr.method][i].append(tr.total_err)
                 raw_time[tr.method][i].append(tr.elapsed_s)
-            running = {m: float(np.mean(raw[m][i])) for m in CP_METHODS}
+            running = {m: float(np.mean(raw[m][i])) for m in methods}
             bar.set_postfix_str(
                 f"{sweep_name}={v}  "
-                + "  ".join(f"{m[0]}={running[m]:.3f}" for m in CP_METHODS),
+                + "  ".join(f"{m[0]}={running[m]:.3f}" for m in methods),
                 refresh=False,
             )
             bar.update(1)
@@ -802,14 +928,14 @@ def run_sweep(
 
     if verbose:
         for i, v in enumerate(sweep_values):
-            means = {m: float(np.mean(raw[m][i])) for m in CP_METHODS}
+            means = {m: float(np.mean(raw[m][i])) for m in methods}
             print(
                 f"  [{sweep_name}={v}]  "
-                + "  ".join(f"{m}={means[m]:.4f}" for m in CP_METHODS)
+                + "  ".join(f"{m}={means[m]:.4f}" for m in methods)
             )
 
-    summary = aggregate_sweep(sweep_values, raw)
-    _attach_timing(summary, sweep_values, raw_time, CP_METHODS)
+    summary = aggregate_sweep(sweep_values, raw, methods=methods)
+    _attach_timing(summary, sweep_values, raw_time, methods)
     return sweep_values, summary
 
 
@@ -824,14 +950,22 @@ def run_custom_sweep(
     seeds: Optional[List[int]] = None,
     verbose: bool = True,
     show_progress: bool = True,
+    include_bw: bool = False,
+    bw_max_iter: int = 100,
+    bw_max_samples: Optional[int] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
-    Generic sweep runner: ``trial_fn(hmm, jpts, **solver_cfg) -> List[TrialResult]``.
+    Generic sweep runner: ``trial_fn(hmm, jpts, data=..., **solver_cfg) -> List[TrialResult]``.
+
+    When ``include_bw`` is True, ``BW_multistream`` is appended to ``methods`` and
+    ``data`` / BW kwargs are passed into ``trial_fn`` (which should forward them
+    to ``_maybe_bw_trial`` / the ``trial_*`` helpers).
     """
     if seeds is None:
         seeds = list(range(n_trials))
     assert len(seeds) >= n_trials
 
+    methods = with_optional_bw(methods, include_bw)
     raw: Dict[str, Dict[int, List[float]]] = {
         m: {i: [] for i in range(len(sweep_values))} for m in methods
     }
@@ -852,9 +986,14 @@ def run_custom_sweep(
         cfg[override_param] = v
         problem_cfg, solver_cfg = _split_config(cfg)
         for j in range(n_trials):
-            hmm, jpts = make_problem(seed=seeds[j], **problem_cfg)
+            hmm, jpts, data = make_problem(seed=seeds[j], **problem_cfg)
             trials = trial_fn(
-                hmm, jpts, seed=seeds[j], **solver_cfg,
+                hmm, jpts, seed=seeds[j],
+                data=data,
+                include_bw=include_bw,
+                bw_max_iter=bw_max_iter,
+                bw_max_samples=bw_max_samples,
+                **solver_cfg,
             )
             for tr in trials:
                 raw[tr.method][i].append(tr.total_err)
@@ -1212,7 +1351,7 @@ def plot_sweep(
         raise ValueError(f"unknown style {style!r}; use errorbar/band/box/both")
 
     if methods is None:
-        methods = CP_METHODS
+        methods = tuple(summary.keys())
 
     x = np.asarray(sweep_values, dtype=float)
 
@@ -1304,7 +1443,7 @@ def plot_sweep(
 
 
 # ---------------------------------------------------------------------------
-# StructuredHardCoupled α × λ_T grid
+# Structured_BCD α × λ_T grid
 # ---------------------------------------------------------------------------
 
 def _log_bar_edges(values: List[float]) -> np.ndarray:
@@ -1343,7 +1482,7 @@ def run_structured_alpha_lambda_grid(
     show_progress: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
-    Grid search over (α, λ_T) for ``StructuredHardCoupledCPD`` only.
+    Grid search over (α, λ_T) for ``Structured_BCD_CPD`` only.
 
     Returns
     -------
@@ -1372,12 +1511,12 @@ def run_structured_alpha_lambda_grid(
             errs: List[float] = []
             for t in range(n_trials):
                 seed = seed_base + ai * 10_000 + li * 100 + t
-                hmm, jpts = make_problem(
+                hmm, jpts, _data = make_problem(
                     K=K, D=D, N=N, m=m,
                     epsilon=epsilon, emission_spread=emission_spread,
                     seed=seed,
                 )
-                res = StructuredHardCoupledCPD(
+                res = Structured_BCD_CPD(
                     K=K, max_iter=max_iter, tol=tol,
                     rng=np.random.default_rng(seed),
                     init=hard_init, init_epsilon=hard_init_epsilon,
@@ -1385,7 +1524,7 @@ def run_structured_alpha_lambda_grid(
                     lambda_T=lam, alpha=alpha,
                     perm_method=perm_method, align_signal=align_signal,
                 ).fit(jpts)
-                aligned = align_fit_result_to_ground_truth(
+                aligned = align_fit_result(
                     res, hmm, method=perm_method,
                 )
                 errs.append(float(hmm_error(hmm, aligned)["total"]))

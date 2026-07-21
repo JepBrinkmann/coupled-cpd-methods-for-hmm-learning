@@ -1,10 +1,10 @@
 """
 tests.sweeps.sweep_lambda_T
 ---------------------------
-Sweep HardCoupled λ_T (Tikhonov shrinkage toward I_K) at a fixed hard
+Sweep PINV_BCD λ_T (Tikhonov shrinkage toward I_K) at a fixed hard
 regime (low emission_spread).
 
-Compares Uncoupled, Coupled, and HardCoupled with varying λ_T on T.
+Compares Uncoupled, Coupled, and PINV_BCD with varying λ_T on T.
 
 Usage::
 
@@ -28,6 +28,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 from tests.common.sweep_common import (
     configure_matplotlib, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
+    add_bw_cli_args, bw_kwargs_from_args,
 )
 
 
@@ -54,6 +55,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -92,6 +94,7 @@ def main() -> None:
         base_config=base_config,
         override_param="hard_lambda_T",
         show_progress=not args.no_progress,
+        **bw_kwargs_from_args(args),
     )
     print()
     print_sweep_table("lambda_T", values, summary)
@@ -99,7 +102,7 @@ def main() -> None:
     if not args.no_plot:
         plot_sweep(
             values, summary,
-            xlabel=r"HardCoupled $\lambda_T$  (shrinkage toward $I_K$)",
+            xlabel=r"PINV_BCD $\lambda_T$  (shrinkage toward $I_K$)",
             title=(f"HMM error vs λ_T  "
                    f"(spread={args.emission_spread}, m={args.m}, "
                    f"runs={args.n_trials})"),

@@ -101,7 +101,7 @@ if [[ "${SKIP_CHANNELS:-0}" != "1" ]]; then
       --max-iter "$MAX_ITER"
 fi
 
-# --- HardCoupled variant sweeps (cold start; spread on x-axis) ---------------
+# --- Pseudoinverse block-coordinate variant sweeps (cold start; spread on x-axis) ---
 
 step "sweep_hard_variants" \
   python -m tests.sweeps.sweep_hard_variants \

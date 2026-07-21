@@ -1,9 +1,9 @@
 """
 tests.analysis.benchmark_many_seeds
 --------------------------
-Run many independent trials of the four CP-based solvers used in
-``tests/demos/test_pipeline.py`` (Uncoupled, Coupled, HardCoupled,
-StructuredHardCoupled) and report error and wall-clock time distributions.
+Run many independent trials of the CP-based solvers used in
+``tests/demos/test_pipeline.py`` (Uncoupled, Coupled, Coupled_ALS_NNLS,
+PINV_BCD, Structured_BCD) and report error and wall-clock time distributions.
 
 Each trial:
   1. Draw one random HMM from a seed.
@@ -43,6 +43,7 @@ from tqdm.auto import tqdm
 
 from tests.common.sweep_common import (
     CP_METHODS,
+    BW_METHOD,
     SWEEP_DEFAULT_D,
     SWEEP_DEFAULT_EMISSION_SPREAD,
     SWEEP_DEFAULT_M,
@@ -54,6 +55,7 @@ from tests.common.sweep_common import (
     default_output_dir,
     make_problem,
     trial_errors,
+    add_bw_cli_args, bw_kwargs_from_args, with_optional_bw,
 )
 
 # Match tests/demos/test_pipeline.py solver defaults (CP block only).
@@ -114,6 +116,7 @@ def parse_args() -> argparse.Namespace:
         help="Disable the tqdm progress bar.",
     )
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -128,8 +131,11 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
     else:
         perm_method = args.perm_method
 
-    errors: Dict[str, List[float]] = {m: [] for m in CP_METHODS}
-    elapsed: Dict[str, List[float]] = {m: [] for m in CP_METHODS}
+    methods = with_optional_bw(CP_METHODS, args.include_bw)
+    bw_kw = bw_kwargs_from_args(args)
+
+    errors: Dict[str, List[float]] = {m: [] for m in methods}
+    elapsed: Dict[str, List[float]] = {m: [] for m in methods}
 
     bar = tqdm(
         seeds,
@@ -139,8 +145,8 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
         leave=True,
     )
     for s in bar:
-        # One HMM + one JPT set per trial; all four solvers see the same jpts.
-        hmm, jpts = make_problem(
+        # One HMM + one JPT set per trial; all solvers see the same jpts/data.
+        hmm, jpts, data = make_problem(
             K=args.K, D=args.D, N=args.N, m=args.m,
             epsilon=args.epsilon, emission_spread=args.emission_spread,
             seed=s,
@@ -155,20 +161,22 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
             hard_init_epsilon=args.hard_init_epsilon,
             hard_warm_start=False,
             align_signal=args.align_signal,
+            data=data,
+            **bw_kw,
         )
         for tr in trials:
             errors[tr.method].append(tr.total_err)
             elapsed[tr.method].append(tr.elapsed_s)
-        running = {m: float(np.mean(errors[m])) for m in CP_METHODS}
+        running = {m: float(np.mean(errors[m])) for m in methods}
         bar.set_postfix_str(
-            "  ".join(f"{m[0]}={running[m]:.3f}" for m in CP_METHODS),
+            "  ".join(f"{m[0]}={running[m]:.3f}" for m in methods),
             refresh=False,
         )
     bar.close()
 
     return (
-        {m: np.asarray(errors[m]) for m in CP_METHODS},
-        {m: np.asarray(elapsed[m]) for m in CP_METHODS},
+        {m: np.asarray(errors[m]) for m in methods},
+        {m: np.asarray(elapsed[m]) for m in methods},
     )
 
 
@@ -186,7 +194,7 @@ def report(args, errors, elapsed) -> None:
     )
     print(header)
     print("-" * len(header))
-    for m in CP_METHODS:
+    for m in errors:
         e = errors[m]
         t = elapsed[m]
         print(
@@ -196,13 +204,25 @@ def report(args, errors, elapsed) -> None:
         )
 
 
-def _plot_metric_block(
+def _short_method_label(method: str) -> str:
+    """Compact axis labels for multi-method figures."""
+    return {
+        "Uncoupled": "Unc",
+        "Coupled": "Coup",
+        "Coupled_ALS_NNLS": "ALS+NNLS",
+        "PINV_BCD": "Pinv",
+        "Structured_BCD": "Struct",
+        "BW_multistream": "BW",
+    }.get(method, method)
+
+
+def _plot_metric_side(
     fig,
     gs,
-    row_start: int,
-    n_methods: int,
-    values: Dict[str, np.ndarray],
     *,
+    box_col: int,
+    hist_col: int,
+    values: Dict[str, np.ndarray],
     palette: Dict[str, str],
     box_ylabel: str,
     box_title: str,
@@ -213,22 +233,23 @@ def _plot_metric_block(
 ) -> None:
     import matplotlib.pyplot as plt
 
-    ax_box = fig.add_subplot(gs[row_start: row_start + n_methods, 0])
+    methods = tuple(values.keys())
+    n_methods = len(methods)
+    ax_box = fig.add_subplot(gs[:, box_col])
     hist_axes: List = []
     for i in range(n_methods):
         share = hist_axes[0] if hist_axes else None
-        ax = fig.add_subplot(gs[row_start + i, 1:], sharex=share)
+        ax = fig.add_subplot(gs[i, hist_col], sharex=share)
         hist_axes.append(ax)
 
-    data = [values[m] for m in CP_METHODS]
+    data = [values[m] for m in methods]
     bp = ax_box.boxplot(
         data,
-        tick_labels=[m.replace("HardCoupled", "Hard").replace("Structured", "Struct")
-                     for m in CP_METHODS],
+        tick_labels=[_short_method_label(m) for m in methods],
         showfliers=True,
         patch_artist=True,
     )
-    for patch, m in zip(bp["boxes"], CP_METHODS):
+    for patch, m in zip(bp["boxes"], methods):
         patch.set_facecolor(palette[m])
         patch.set_alpha(0.5)
         patch.set_edgecolor(palette[m])
@@ -241,7 +262,7 @@ def _plot_metric_block(
     ax_box.set_title(box_title, fontsize=11, fontweight="bold")
     ax_box.grid(True, alpha=0.3, which="both")
 
-    series = [values[m] for m in CP_METHODS]
+    series = [values[m] for m in methods]
     if log_x:
         pos = [s[s > 0] for s in series]
         lo = max(min(s.min() for s in pos if len(s) > 0), 1e-6)
@@ -254,7 +275,7 @@ def _plot_metric_block(
         bins = np.linspace(lo, hi, 40)
         plot_series = series
 
-    for ax, m, s in zip(hist_axes, CP_METHODS, plot_series):
+    for ax, m, s in zip(hist_axes, methods, plot_series):
         color = palette[m]
         ax.hist(
             s, bins=bins, histtype="stepfilled",
@@ -267,7 +288,7 @@ def _plot_metric_block(
         )
         if log_x:
             ax.set_xscale("log")
-        ax.set_ylabel(m, color=color, fontweight="bold", fontsize=9)
+        ax.set_ylabel(_short_method_label(m), color=color, fontweight="bold", fontsize=9)
         ax.tick_params(axis="y", colors=color)
         ax.grid(True, alpha=0.3, which="both")
         ax.legend(framealpha=0.9, loc="upper right", fontsize=8)
@@ -287,23 +308,23 @@ def plot(
     import matplotlib.pyplot as plt
     from matplotlib.gridspec import GridSpec
 
-    palette = cp_method_palette()
-    n = len(CP_METHODS)
+    methods = tuple(errors.keys())
+    palette = cp_method_palette(include_bw=BW_METHOD in methods)
+    n = len(methods)
 
-    # Two blocks: error (top) and wall time (bottom), each with one box plot
-    # (left) and four stacked histograms (right).
-    fig = plt.figure(figsize=(15, 11), constrained_layout=True)
+    # Side-by-side: [error box | error hists]  [time box | time hists]
+    fig = plt.figure(figsize=(18, 10), constrained_layout=True)
     gs = GridSpec(
-        nrows=2 * n,
-        ncols=3,
-        width_ratios=[1, 1, 1],
-        hspace=0.12,
-        wspace=0.30,
+        nrows=n,
+        ncols=4,
+        width_ratios=[1.0, 1.4, 1.0, 1.4],
+        wspace=0.28,
+        hspace=0.14,
         figure=fig,
     )
 
-    _plot_metric_block(
-        fig, gs, row_start=0, n_methods=n, values=errors, palette=palette,
+    _plot_metric_side(
+        fig, gs, box_col=0, hist_col=1, values=errors, palette=palette,
         box_ylabel="Total HMM error",
         box_title="Error distribution",
         hist_title="Per-method error histograms",
@@ -311,8 +332,8 @@ def plot(
         log_x=True,
         log_box_y=True,
     )
-    _plot_metric_block(
-        fig, gs, row_start=n, n_methods=n, values=elapsed, palette=palette,
+    _plot_metric_side(
+        fig, gs, box_col=2, hist_col=3, values=elapsed, palette=palette,
         box_ylabel="Wall time (s)",
         box_title="Time distribution",
         hist_title="Per-method time histograms",
@@ -323,7 +344,7 @@ def plot(
 
     suffix = "same-seed" if args.same_seed else "diff-seed"
     fig.suptitle(
-        f"CP benchmark ({', '.join(CP_METHODS)}), {args.n_trials} trials, "
+        f"CP benchmark ({', '.join(methods)}), {args.n_trials} trials, "
         f"K={args.K} D={args.D} N={args.N} m={args.m} "
         f"eps={args.epsilon} spread={args.emission_spread} ({suffix})",
         fontsize=11,
@@ -342,11 +363,15 @@ def main() -> None:
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"Running {args.n_trials} trials  (same_seed={args.same_seed})")
-    print(f"  Methods: {', '.join(CP_METHODS)}")
+    methods = with_optional_bw(CP_METHODS, args.include_bw)
+    print(f"  Methods: {', '.join(methods)}")
     print(f"  K={args.K} D={args.D} N={args.N} m={args.m}  "
           f"epsilon={args.epsilon}  emission_spread={args.emission_spread}")
     print(f"  max_iter={args.max_iter}  hard_init={args.hard_init}  "
           f"lambda_T={args.hard_lambda_T}  align={args.align_signal}")
+    if args.include_bw:
+        print(f"  BW: max_iter={args.bw_max_iter}  "
+              f"max_samples={args.bw_max_samples or 'full m'}")
     errors, elapsed = run(args)
     report(args, errors, elapsed)
 

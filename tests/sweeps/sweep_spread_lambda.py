@@ -1,7 +1,7 @@
 """
 tests.sweeps.sweep_spread_lambda
 --------------------------------
-Sweep emission_spread and compare Uncoupled, Coupled, and HardCoupled at
+Sweep emission_spread and compare Uncoupled, Coupled, and PINV_BCD at
 several fixed λ_T values (Tikhonov shrinkage toward I_K).
 
 Default λ_T grid: 1e-4, 1e-3, 1e-2, 1e-1, 1e0, 1e1, 1e2.
@@ -35,6 +35,7 @@ from tests.common.sweep_common import (
     plot_sweep,
     print_sweep_table,
     trial_spread_lambda_errors,
+    add_bw_cli_args, bw_kwargs_from_args, with_optional_bw,
 )
 
 
@@ -48,7 +49,7 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--scale", choices=["linear", "log"], default="linear")
     p.add_argument(
         "--lambda-values", type=float, nargs="+", default=None,
-        help="λ_T values for HardCoupled curves "
+        help="λ_T values for PINV_BCD curves "
              f"(default: {list(DEFAULT_LAMBDA_T_VALUES)}).",
     )
     p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=20)
@@ -63,6 +64,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -80,7 +82,7 @@ def main() -> None:
     lambda_values = tuple(
         args.lambda_values if args.lambda_values else DEFAULT_LAMBDA_T_VALUES
     )
-    methods = spread_lambda_methods(lambda_values)
+    methods = with_optional_bw(spread_lambda_methods(lambda_values), args.include_bw)
 
     base_config = dict(
         K=args.K, D=args.D, N=args.N, m=args.m,
@@ -101,6 +103,7 @@ def main() -> None:
         trial_fn=trial_spread_lambda_errors,
         methods=methods,
         show_progress=not args.no_progress,
+        **bw_kwargs_from_args(args),
     )
     print()
     print_sweep_table("spread", values, summary, methods=methods)
@@ -109,7 +112,7 @@ def main() -> None:
         plot_sweep(
             values, summary,
             xlabel="Emission spread  (concentration; smaller = more overlap)",
-            title=(f"Uncoupled / Coupled / Structured / HardCoupled λ_T vs spread  "
+            title=(f"Uncoupled / Coupled / Structured / PINV_BCD λ_T vs spread  "
                    f"(m={args.m}, runs={args.n_trials})"),
             save_path=os.path.join(out_dir, "sweep_spread_lambda.png"),
             log_x=False, log_y=True,

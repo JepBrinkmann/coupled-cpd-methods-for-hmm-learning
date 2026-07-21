@@ -3,7 +3,7 @@ tests.sweep_epsilon
 -------------------
 Vary the transition perturbation strength epsilon and plot the total HMM
 reconstruction error of the three CP methods (Uncoupled, Coupled,
-HardCoupled).
+PINV_BCD).
 
 The generator builds T as ``stoch(I + epsilon * U(0, 1))``, so
 
@@ -41,6 +41,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 from tests.common.sweep_common import (
     configure_matplotlib, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
+    add_bw_cli_args, bw_kwargs_from_args,
 )
 
 
@@ -77,6 +78,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -110,6 +112,7 @@ def main() -> None:
         base_config=base_config,
         override_param="epsilon",
         show_progress=not args.no_progress,
+        **bw_kwargs_from_args(args),
     )
     print()
     print_sweep_table("eps", values, summary)

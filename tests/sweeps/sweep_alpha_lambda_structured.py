@@ -1,7 +1,7 @@
 """
 tests.sweeps.sweep_alpha_lambda_structured
 ------------------------------------------
-2D grid over Coupled-CPD α and Tikhonov λ_T for ``StructuredHardCoupledCPD``.
+2D grid over Coupled-CPD α and Tikhonov λ_T for ``StructuredPINV_BCD_CPD``.
 
 Produces a heatmap (α on x-axis, λ_T on y-axis) of mean total HMM error,
 averaged over several random HMM / JPT trials per grid cell.
@@ -121,7 +121,7 @@ def main() -> None:
     )
 
     print(
-        f"StructuredHardCoupled α×λ_T grid  "
+        f"Structured_BCD α×λ_T grid  "
         f"({len(alpha_values)}×{len(lambda_values)} = "
         f"{len(alpha_values) * len(lambda_values)} cells, "
         f"{args.n_trials} runs/cell)"
@@ -148,7 +148,7 @@ def main() -> None:
         plot_alpha_lambda_heatmap(
             alpha_arr, lambda_arr, mean_err, std_err,
             title=(
-                f"StructuredHardCoupled: mean HMM error vs (α, λ_T)  "
+                f"Structured_BCD: mean HMM error vs (α, λ_T)  "
                 f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
                 f"runs={args.n_trials})"
             ),

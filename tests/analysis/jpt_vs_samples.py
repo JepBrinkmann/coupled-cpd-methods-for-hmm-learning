@@ -35,7 +35,7 @@ import numpy as np
 from tqdm.auto import tqdm
 
 from hmm_lib import HMM
-from hmm_lib.core.jpt import make_jpt_single
+from hmm_lib.core.jpt import JPTBuilder
 
 from tests.common.sweep_common import configure_matplotlib, default_output_dir
 
@@ -128,7 +128,7 @@ def _run_one_D(
     abs_err = np.zeros(len(m_grid))
     rel_err = np.zeros(len(m_grid))
     for i, m in enumerate(m_grid):
-        P_emp = make_jpt_single(obs[:int(m)], D=D, normalise=True)
+        P_emp = JPTBuilder.from_observations(obs[:int(m)], D=D).P
         diff = float(np.linalg.norm(P_emp - P_true))
         abs_err[i] = diff
         rel_err[i] = diff / denom

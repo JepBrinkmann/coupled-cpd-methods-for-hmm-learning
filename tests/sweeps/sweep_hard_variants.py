@@ -1,11 +1,11 @@
 """
 tests.sweeps.sweep_hard_variants
 --------------------------------
-Compare cold-start HardCoupled variants vs Coupled baseline over
+Compare cold-start PINV_BCD variants vs Coupled baseline over
 emission_spread (the regime where collapse is visible).
 
-Methods: Coupled, Hard (pinv), HardLambda, HardNNLS, HardMirror.
-No warm-start on any Hard* solver.
+Methods: Coupled, PINV_BCD, PINV_BCD_Lambda, NNLS_BCD, Mirror_BCD, Structured_BCD.
+No warm-start on any BCD solver.
 
 Usage::
 
@@ -34,6 +34,7 @@ from tests.common.sweep_common import (
     plot_sweep,
     print_sweep_table,
     trial_hard_variant_errors,
+    add_bw_cli_args, bw_kwargs_from_args, with_optional_bw,
 )
 
 
@@ -53,13 +54,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--epsilon", type=float, default=0.1)
     p.add_argument("--lambda-T", type=float, default=0.1,
                    dest="lambda_T",
-                   help="Fixed λ_T for HardLambda variant.")
+                   help="Fixed λ_T for PINV_BCD_Lambda variant.")
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"], default="errorbar")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)
+    add_bw_cli_args(p)
     return p.parse_args()
 
 
@@ -94,20 +96,22 @@ def main() -> None:
         trial_fn=trial_hard_variant_errors,
         methods=HARD_VARIANT_METHODS,
         show_progress=not args.no_progress,
+        **bw_kwargs_from_args(args),
     )
+    methods = with_optional_bw(HARD_VARIANT_METHODS, args.include_bw)
     print()
-    print_sweep_table("spread", values, summary, methods=HARD_VARIANT_METHODS)
+    print_sweep_table("spread", values, summary, methods=methods)
 
     if not args.no_plot:
         plot_sweep(
             values, summary,
             xlabel="Emission spread",
-            title=(f"HardCoupled variants vs Coupled  "
+            title=(f"PINV_BCD variants vs Coupled  "
                    f"(m={args.m}, λ_T={args.lambda_T}, runs={args.n_trials})"),
             save_path=os.path.join(out_dir, "sweep_hard_variants.png"),
             log_x=False, log_y=True,
             style=args.plot_style,
-            methods=HARD_VARIANT_METHODS,
+            methods=methods,
         )
 
 
