@@ -32,6 +32,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_M,
     SWEEP_DEFAULT_MAX_ITER,
     SWEEP_DEFAULT_N,
+    SWEEP_DEFAULT_RUNS,
     SWEEP_DEFAULT_TOL,
     configure_matplotlib,
     default_output_dir,
@@ -64,7 +65,7 @@ def parse_args() -> argparse.Namespace:
         "--num-points", type=int, default=20,
         help="Grid points per axis when using min/max ranges (default 20).",
     )
-    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=3)
+    p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=SWEEP_DEFAULT_RUNS)
     p.add_argument("--seed-base", type=int, default=0)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--D", type=int, default=SWEEP_DEFAULT_D)

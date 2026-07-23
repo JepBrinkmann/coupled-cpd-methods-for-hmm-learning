@@ -31,9 +31,13 @@ import runpy
 runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 
 from tests.common.sweep_common import (
+    SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
     configure_matplotlib, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
     add_bw_cli_args, bw_kwargs_from_args,
+    add_results_cli_args,
+    load_sweep_results,
+    resolve_results_json,
 )
 
 
@@ -50,7 +54,7 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--scale", choices=["linear", "log"], default="log",
                    help="Spacing of the range (default log for m).")
     p.add_argument("--n-trials", "--runs", dest="n_trials",
-                   type=int, default=20,
+                   type=int, default=SWEEP_DEFAULT_RUNS,
                    help="Number of random-seed trials per sweep value "
                         "(default 20). Errors are aggregated across trials.")
     p.add_argument("--K", type=int, default=4)
@@ -69,6 +73,7 @@ def parse_args() -> argparse.Namespace:
                    help="Disable the tqdm progress bar.")
     p.add_argument("--output-dir", type=str, default=None)
     add_bw_cli_args(p)
+    add_results_cli_args(p)
     return p.parse_args()
 
 
@@ -77,6 +82,23 @@ def main() -> None:
     configure_matplotlib()
     out_dir = args.output_dir or default_output_dir("sweeps")
     os.makedirs(out_dir, exist_ok=True)
+    results_path = resolve_results_json(args, out_dir, "sweep_samples.json")
+
+    if args.replot_from:
+        values, summary, payload = load_sweep_results(args.replot_from)
+        print_sweep_table("m", values, summary)
+        if not args.no_plot:
+            plot = payload.get("plot") or {}
+            plot_sweep(
+                values, summary,
+                xlabel=plot.get("xlabel", "sweep value"),
+                title=plot.get("title", payload.get("sweep_name", "sweep")),
+                save_path=plot.get("save_path") or results_path.replace(".json", ".png"),
+                log_x=bool(plot.get("log_x", False)),
+                log_y=bool(plot.get("log_y", True)),
+                style=args.plot_style,
+            )
+        return
 
     m_values = resolve_sweep_values(
         args.m_values, lo=args.m_min, hi=args.m_max,
@@ -94,6 +116,15 @@ def main() -> None:
     print(f"Sweeping m over {m_values} "
           f"(K={args.K}, D={args.D}, N={args.N}, eps={args.epsilon}, "
           f"spread={args.emission_spread}, n_trials={args.n_trials})")
+    plot_cfg = dict(
+        xlabel="Number of HMM samples  m",
+        title=(f"HMM reconstruction error vs m  "
+               f"(K={args.K}, D={args.D}, N={args.N}, runs={args.n_trials})"),
+        save_path=os.path.join(out_dir, "sweep_samples.png"),
+        log_x=True, log_y=True,
+        style=args.plot_style,
+    )
+
     values, summary = run_sweep(
         sweep_name="m",
         sweep_values=m_values,
@@ -101,6 +132,9 @@ def main() -> None:
         base_config=base_config,
         override_param="m",
         show_progress=not args.no_progress,
+        results_path=results_path,
+        resume=args.resume,
+        plot=plot_cfg,
         **bw_kwargs_from_args(args),
     )
     print()
@@ -109,13 +143,12 @@ def main() -> None:
     if not args.no_plot:
         plot_sweep(
             values, summary,
-            xlabel="Number of HMM samples  m",
-            title=(f"HMM reconstruction error vs m  "
-                   f"(K={args.K}, D={args.D}, N={args.N}, "
-                   f"runs={args.n_trials})"),
-            save_path=os.path.join(out_dir, "sweep_samples.png"),
-            log_x=True, log_y=True,
-            style=args.plot_style,
+            xlabel=plot_cfg["xlabel"],
+            title=plot_cfg["title"],
+            save_path=plot_cfg["save_path"],
+            log_x=plot_cfg["log_x"],
+            log_y=plot_cfg["log_y"],
+            style=plot_cfg["style"],
         )
 
 
