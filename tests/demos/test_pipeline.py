@@ -114,8 +114,8 @@ from hmm_lib.utils import (
     required_samples,
     summary_stats,
 )
-from hmm_lib.utils.permutation import align_fit_result
-from hmm_lib.utils.plotting import (
+from hmm_lib.utils.matching.permutation import align_fit_result
+from hmm_lib.utils.plot.figures import (
     plot_hmm,
     plot_hmm_comparison,
     plot_convergence_multi,
@@ -124,10 +124,10 @@ from hmm_lib.utils.plotting import (
     plot_jpt_unfold_comparison,
     plot_emission_overlap,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     cpd_reconstruct_lambda,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     hmm_to_cpd_factors,
     max_jpt_recon_discrepancy,
     normalized_jpt_mismatch,
@@ -375,7 +375,7 @@ def run_demo(
 
     print("\n  [PINV_BCD_CPD]")
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
+        perm_method = "brute" if K <= 6 else "qap"
     ws = "Coupled warm-start" if hard_warm_start else "cold start"
     solver_h = PINV_BCD_CPD(
         K=K, max_iter=500,
@@ -657,15 +657,15 @@ def _parse_cli_args() -> "argparse.Namespace":
                    help="Identity-perturbation strength for PINV_BCD / Structured_BCD "
                         "T init (default 0.1).")
     p.add_argument("--align-signal",
-                   choices=["T", "pi"], default="T",
+                   choices=["T"], default="T",
                    dest="align_signal",
                    help="PINV_BCD / Structured_BCD cross-channel "
-                        "permutation signal: per-channel T ('T') or pi ('pi').")
+                        "permutation signal (T only; pi alignment removed).")
     p.add_argument("--perm-method",
-                   choices=["brute", "hungarian"], default=None,
+                   choices=["brute", "hungarian", "qap", "spectral"], default=None,
                    dest="perm_method",
                    help="Internal cross-channel permutation search "
-                        "(default: brute for K<=6, hungarian otherwise).")
+                        "(default: brute for K<=6, qap otherwise).")
     return p.parse_args()
 
 
