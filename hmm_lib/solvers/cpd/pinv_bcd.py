@@ -1,6 +1,6 @@
 """
-Mirror-descent block coordinate descent CPD — hard shared T;
-O and T use mirror descent on the simplex.
+Pseudoinverse block coordinate descent CPD — hard shared T;
+T updated by stacked pseudoinverse.
 """
 
 from __future__ import annotations
@@ -14,26 +14,31 @@ from tqdm import tqdm
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.core.jpt import unfold
 from hmm_lib.utils.math import (
-    khatri_rao,
     proj_col_simplex,
     proj_col_stochastic,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     als_update,
     cpd_reconstruct_lambda,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     reconstruct_jpt_from_OTpi,
 )
 from hmm_lib.utils.metrics import FitResult
-from hmm_lib.utils.mirror_descent import mirror_descent_simplex_columns
-from hmm_lib.utils.permutation import align_T_to_O_consensus, align_channels_by_C
+from hmm_lib.utils.matching.permutation import (
+    align_T_to_O_consensus,
+    align_channels_by_transition,
+)
 
 
-class Mirror_BCD_CPD:
+class PINV_BCD_CPD:
     """
-    Hard shared-T BCD where each block mixes a least-squares proposal with
-    an exponentiated-gradient (mirror descent) step on the simplex.
+    Block coordinate descent with one shared T.
+
+    Each outer iteration:
+      1. Block O  — mode-2 ALS for each channel (A, C fixed from current T)
+      2. Align O across channels
+      3. Block T  — stacked least-squares T ← pinv(O_stack) @ C_stack
     """
 
     def __init__(
@@ -45,19 +50,25 @@ class Mirror_BCD_CPD:
         rng: Optional[np.random.Generator] = None,
         verbose: bool = False,
         warm_start=None,
-        init: str = "identity_perturbed",
+        init: str = "random",
         init_epsilon: float = 0.1,
         lambda_T: float = 0.0,
         min_col_sum: float = 1e-8,
         momentum_beta: float = 0.0,
         o_passes: int = 2,
-        align_freq: int = 5,
-        align_method: str = "T_column",
-        md_step_O: float = 0.3,
-        md_step_T: float = 0.3,
-        md_inner: int = 3,
-        ls_weight: float = 0.6,
+        perm_method: str = "brute",
+        align_signal: str = "T",
     ):
+        if perm_method not in {"brute", "hungarian", "qap", "spectral"}:
+            raise ValueError(
+                "perm_method must be 'brute', 'hungarian', 'qap', or 'spectral', "
+                f"got {perm_method!r}"
+            )
+        if align_signal != "T":
+            raise ValueError(
+                "align_signal must be 'T' (pi-based alignment is disabled; "
+                f"got {align_signal!r})"
+            )
         if init not in {"identity_perturbed", "random"}:
             raise ValueError(f"unknown init {init!r}")
         if lambda_T < 0:
@@ -78,12 +89,8 @@ class Mirror_BCD_CPD:
         self.min_col_sum = float(min_col_sum)
         self.momentum_beta = float(momentum_beta)
         self.o_passes = int(o_passes)
-        self.align_freq = max(1, int(align_freq))
-        self.align_method = align_method
-        self.md_step_O = float(md_step_O)
-        self.md_step_T = float(md_step_T)
-        self.md_inner = int(md_inner)
-        self.ls_weight = float(np.clip(ls_weight, 0.0, 1.0))
+        self.perm_method = perm_method
+        self.align_signal = align_signal
 
     def fit(self, jpts: List[np.ndarray]) -> FitResult:
         t0 = time.time()
@@ -95,6 +102,7 @@ class Mirror_BCD_CPD:
         P2 = [unfold(P, 1) for P in jpts]
         P3 = [unfold(P, 2) for P in jpts]
 
+        # Local helpers (kept inside fit so the class only exposes __init__/fit)
         def proj(M: np.ndarray) -> np.ndarray:
             if self.simplex_proj == "exact":
                 return proj_col_simplex(M)
@@ -103,6 +111,7 @@ class Mirror_BCD_CPD:
             return M_pos / np.where(s > 1e-15, s, 1.0)
 
         def revive(M: np.ndarray, n_rows: int) -> np.ndarray:
+            """Replace near-zero columns with uniform (avoid dead states)."""
             if self.min_col_sum <= 0.0:
                 return M
             bad = M.sum(axis=0) < self.min_col_sum
@@ -112,7 +121,7 @@ class Mirror_BCD_CPD:
             M[:, bad] = 1.0 / n_rows
             return M
 
-        # --- init ---
+        # --- init T, O, π ---
         if self.warm_start is not None:
             ws = self.warm_start
             T = proj_col_stochastic(ws.T.copy())
@@ -132,36 +141,38 @@ class Mirror_BCD_CPD:
         T_delta_history: List[float] = []
         O_delta_history: List[float] = []
 
-        for it in tqdm(range(self.max_iter), desc='Mirror_BCD'):
+        for it in tqdm(range(self.max_iter), desc='PINV_BCD'):
             O_prev = [O[n].copy() for n in range(N)]
 
             # ==============================================================
-            # Block O  — mix ALS least-squares with mirror descent
+            # Block O  — mode-2 ALS with A = Form2(O,T,π), C = O T
             # ==============================================================
             for _ in range(self.o_passes):
                 for n in range(N):
                     Tpi = T @ pi
                     A_n = O[n] @ np.diag(pi) @ T.T @ np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
                     C_n = O[n] @ T
-                    KR = khatri_rao(A_n, C_n)
-
-                    # gradient of ||P2 - O KR^T||² w.r.t. O
-                    residual = P2[n] - O[n] @ KR.T
-                    grad_O = -2.0 * (residual @ KR)
-
-                    O_md = mirror_descent_simplex_columns(
-                        O[n], grad_O,
-                        step_size=self.md_step_O,
-                        n_inner=self.md_inner,
-                    )
-                    O_ls = proj(als_update(P2[n], A_n, C_n))
-                    O[n] = revive(
-                        proj(self.ls_weight * O_ls + (1.0 - self.ls_weight) * O_md),
-                        D,
-                    )
+                    O[n] = revive(proj(als_update(P2[n], A_n, C_n)), D)
 
             # ==============================================================
-            # Block T  — mix stacked pinv with mirror descent
+            # Align O labellings across channels before the joint T update
+            # ==============================================================
+            T_per_channel = []
+            for n in range(N):
+                Tpi = T @ pi
+                A_n = O[n] @ np.diag(pi) @ T.T @ np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
+                C_hat = als_update(P3[n], A_n, O[n])
+                T_per_channel.append(proj_col_stochastic(np.linalg.pinv(O[n]) @ C_hat))
+
+            factor_groups = [[O[n]] for n in range(N)]
+            _, factor_groups = align_channels_by_transition(
+                T_per_channel, factor_groups,
+                method=self.perm_method, reference_channel=0,
+            )
+            O = [factor_groups[n][0] for n in range(N)]
+
+            # ==============================================================
+            # Block T  — stacked pinv: min ||C_stack - O_stack T||
             # ==============================================================
             T_input = T_momentum if self.momentum_beta > 0 else T
             Cs = []
@@ -172,26 +183,13 @@ class Mirror_BCD_CPD:
             O_stack = np.vstack(O)
             C_stack = np.vstack(Cs)
 
-            # least-squares proposal
-            T_ls = np.linalg.pinv(O_stack) @ C_stack
+            T_new = np.linalg.pinv(O_stack) @ C_stack
             if self.lambda_T > 0.0:
                 w = self.lambda_T / (1.0 + self.lambda_T)
-                T_ls = (1.0 - w) * T_ls + w * np.eye(K)
-            T_ls = proj(T_ls)
+                T_new = (1.0 - w) * T_new + w * np.eye(K)
+            T_new = revive(proj(T_new), K)
 
-            # mirror-descent proposal
-            residual_T = C_stack - O_stack @ T_input
-            grad_T = -2.0 * (O_stack.T @ residual_T)
-            T_md = mirror_descent_simplex_columns(
-                T_input, grad_T,
-                step_size=self.md_step_T,
-                n_inner=self.md_inner,
-            )
-            T_new = revive(
-                proj(self.ls_weight * T_ls + (1.0 - self.ls_weight) * T_md),
-                K,
-            )
-
+            # Optional Nesterov-style momentum on T
             if self.momentum_beta > 0:
                 T_momentum = proj(T_new + self.momentum_beta * (T_new - T_prev))
             else:
@@ -204,11 +202,6 @@ class Mirror_BCD_CPD:
 
             T = T_new
             pi = _stationary(T)
-
-            if (it + 1) % self.align_freq == 0:
-                O = align_channels_by_C(
-                    O, P3, T, pi, method=self.align_method, reference_channel=0,
-                )
 
             total_loss = 0.0
             for n in range(N):
@@ -233,9 +226,19 @@ class Mirror_BCD_CPD:
 
             T_prev = T.copy()
 
-        O = align_channels_by_C(
-            O, P3, T, pi, method=self.align_method, reference_channel=0,
+        # --- final cross-channel sync ---
+        T_per_channel = []
+        for n in range(N):
+            Tpi = T @ pi
+            A_n = O[n] @ np.diag(pi) @ T.T @ np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
+            C_hat = als_update(P3[n], A_n, O[n])
+            T_per_channel.append(proj_col_stochastic(np.linalg.pinv(O[n]) @ C_hat))
+        factor_groups = [[O[n]] for n in range(N)]
+        _, factor_groups = align_channels_by_transition(
+            T_per_channel, factor_groups,
+            method=self.perm_method, reference_channel=0,
         )
+        O = [factor_groups[n][0] for n in range(N)]
         T, O, pi = align_T_to_O_consensus(T, O, pi)
 
         return FitResult(

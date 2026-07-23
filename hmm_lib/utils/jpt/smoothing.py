@@ -1,5 +1,5 @@
 """
-hmm_lib.utils.jpt_smoothing
+hmm_lib.utils.jpt.smoothing
 ---------------------------
 Optional Dirichlet smoothing for empirical JPTs (pseudo-count util).
 """

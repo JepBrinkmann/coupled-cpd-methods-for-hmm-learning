@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hmm-lib"
+version = "0.1.0"
+description = "Multichannel HMM / JPT CPD solvers (thesis)"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "scipy",
+  "matplotlib",
+  "seaborn",
+  "hmmlearn",
+  "tqdm",
+]
+
+[project.optional-dependencies]
+dev = ["jupyter", "ipykernel", "streamlit", "nbformat"]
+
+[tool.setuptools.packages.find]
+include = ["hmm_lib*"]
+# tests/ stays importable via repo root on PYTHONPATH / notebook bootstrap

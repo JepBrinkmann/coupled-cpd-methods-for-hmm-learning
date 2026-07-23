@@ -1,5 +1,5 @@
 """
-hmm_lib.utils.mirror_descent
+hmm_lib.utils.math.mirror_descent
 ----------------------------
 Exponentiated-gradient (mirror descent) steps on the probability simplex.
 """

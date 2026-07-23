@@ -15,16 +15,16 @@ from hmm_lib.core.jpt import unfold
 from hmm_lib.utils.math import (
     proj_col_stochastic,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     als_update,
     cpd_reconstruct_lambda,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     cpd_factors_to_hmm,
     reconstruct_jpt_from_OTpi,
 )
 from hmm_lib.utils.metrics import FitResult
-from hmm_lib.utils.permutation import reconcile_uncoupled_channels
+from hmm_lib.utils.matching.permutation import reconcile_uncoupled_channels
 
 
 class UncoupledCPD:

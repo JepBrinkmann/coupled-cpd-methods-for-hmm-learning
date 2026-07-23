@@ -1,5 +1,5 @@
 """
-hmm_lib.utils.bounds
+hmm_lib.utils.metrics.bounds
 --------------------
 Theoretical lower bounds on HMM parameter estimation error.
 
@@ -33,7 +33,7 @@ import numpy as np
 from typing import Optional, Dict, List, Tuple
 from dataclasses import dataclass, field
 
-from hmm_lib.utils.metrics import spectral_gap, FitResult
+from hmm_lib.utils.metrics.scoring import spectral_gap, FitResult
 
 
 # ---------------------------------------------------------------------------
@@ -314,7 +314,7 @@ def compare_to_bound(
     Compare each solver's error to the theoretical bound.
     Returns dict: method -> {error_T, error_O, error_total, bound, eta_*}
     """
-    from hmm_lib.utils.metrics import hmm_error
+    from hmm_lib.utils.metrics.scoring import hmm_error
 
     bc = compute_bound(hmm, m, constant=constant, beta=beta)
     out = {}
@@ -508,7 +508,7 @@ def print_decomposition(hmm, m: int, results: Dict[str, "FitResult"],
     For each method, print the factor decomposition showing which factor
     is the dominant bottleneck.
     """
-    from hmm_lib.utils.metrics import hmm_error
+    from hmm_lib.utils.metrics.scoring import hmm_error
 
     print("\n  Factor Decomposition of Error")
     print("  " + "=" * 70)

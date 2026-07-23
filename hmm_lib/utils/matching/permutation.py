@@ -1,23 +1,29 @@
 """
-hmm_lib.utils.permutation
+hmm_lib.utils.matching.permutation
 -------------------------
 Utilities for resolving permutation ambiguity in CPD factor matrices.
+
+Full algorithm notes, benchmarks, and recommended sweeps:
+``docs/permutation_matching.md``.
 
 CPD is unique only up to permutation of rank-1 components.  Which signal
 to use depends on context:
 
-* **Internal / cross-channel reconciliation** — use transition matrices T
-  (per-channel permutations allowed).  Emissions are unreliable here because
-  channels may carry independent random state permutations in the generative model.
+* **Internal / cross-channel reconciliation** — always match on transition
+  matrices ``T``.  A single state permutation ``perm`` (length ``K``) is
+  applied to **rows and columns of ``T`` jointly**:
+  ``T_aligned[i, j] = T[perm[i], perm[j]]``  (equivalently ``P T P^T``).
+  Emissions / ``pi`` are only column-/entry-permuted to follow that same
+  labelling.  Do **not** align on ``pi`` alone — it ignores the joint
+  row/column structure of ``T``.
 
-* **Hard-coupled cross-channel sync (Structured_BCD)** — recover
-  per-channel T^(n) ≈ pinv(O^(n)) C_hat^(n) after the O block, then match
-  channels via transition matrices (``align_signal='T'``) or their
-  stationary distributions (``align_signal='pi'``) before the shared T update.
-  C_hat-based post-T sync is disabled for this solver (near-diagonal T).
+  Backends (``TRANSITION_PERM_METHODS``): ``brute``, ``hungarian`` (LAP
+  heuristic), ``qap`` (FAQ), ``spectral``.
+  Default in sweeps: brute for ``K <= 6``, qap for ``K >= 7``.
 
-* **Hard-coupled cross-channel sync (legacy PINV_BCD)** — use mode-3 ALS
-  targets C_hat^(n) ≈ O^(n) T when per-channel T estimates are unavailable.
+* **Hard-coupled cross-channel sync (Structured_BCD / PINV_BCD)** — recover
+  per-channel ``T^(n) ≈ pinv(O^(n)) C_hat^(n)`` after the O block, then
+  match channels on those ``T^(n)`` before the shared T update.
 
 * **Ground-truth comparison / error checking** — use joint emission matching
   to find one shared permutation applied to T, all O[n], and pi.
@@ -29,7 +35,11 @@ from __future__ import annotations
 import numpy as np
 from itertools import permutations
 from typing import List, Tuple, Optional, Union
-from scipy.optimize import linear_sum_assignment
+from scipy.optimize import linear_sum_assignment, quadratic_assignment
+
+
+# Supported transition-alignment backends for ``align_channels_by_transition``.
+TRANSITION_PERM_METHODS = ("brute", "hungarian", "qap", "spectral")
 
 
 # ---------------------------------------------------------------------------
@@ -37,7 +47,20 @@ from scipy.optimize import linear_sum_assignment
 # ---------------------------------------------------------------------------
 
 def _transition_cost(T_ref: np.ndarray, T_cand: np.ndarray, perm: np.ndarray) -> float:
-    """||T_ref - T_cand[perm, perm]||_F (both axes permuted)."""
+    """
+    Frobenius cost of a **joint** row/column relabelling.
+
+    ``perm`` is a length-K integer vector (0-based).  Example for K=5::
+
+        perm = [2, 4, 1, 3, 0]   # 0-based form of 1-based [3, 5, 2, 4, 1]
+
+    means aligned state ``i`` reads candidate state ``perm[i]``, and is
+    applied to **both axes at once**::
+
+        T_aligned[i, j] = T_cand[perm[i], perm[j]]
+
+    Cost is ``||T_ref - T_aligned||_F``.
+    """
     return float(np.linalg.norm(T_ref - T_cand[np.ix_(perm, perm)], "fro"))
 
 
@@ -71,11 +94,15 @@ def find_best_permutation_transition_brute(
     T_cand: np.ndarray,
 ) -> np.ndarray:
     """
-    Find perm minimising ||T_ref - T_cand[perm, perm]||_F  (exact K! search).
+    Exact search over all ``K!`` joint row/column permutations of ``T``.
+
+    Minimises ``||T_ref - T_cand[perm][:, perm]||_F`` where the **same**
+    ``perm`` is applied to rows and columns simultaneously
+    (``T_aligned[i,j] = T_cand[perm[i], perm[j]]``).
 
     Returns
     -------
-    perm : (K,) int — aligned state j uses candidate state perm[j]
+    perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
     """
     K = T_ref.shape[0]
     best_cost = np.inf
@@ -122,12 +149,16 @@ def find_best_permutation_hungarian(
     T_cand: np.ndarray,
 ) -> np.ndarray:
     """
-    Find Pi (permutation matrix) minimising ||T_ref - Pi T_cand Pi^T||_F
-    via Hungarian algorithm on column distances.  O(K^3).
+    LAP heuristic for joint ``T`` alignment (not exact QAP).
+
+    Builds a bipartite cost from separate row + column distances, then runs
+    Hungarian.  The returned ``Pi`` is still applied jointly as
+    ``Pi @ T_cand @ Pi.T`` (same perm on rows and columns).  Prefer
+    ``qap`` / ``spectral`` / ``brute`` when accuracy matters.
 
     Returns
     -------
-    Pi : (K, K) permutation matrix  (use perm_to_matrix / argmax to get vector)
+    Pi : (K, K) permutation matrix
     """
     K = T_ref.shape[0]
     cost = np.array([
@@ -142,12 +173,134 @@ def find_best_permutation_hungarian(
     return Pi
 
 
+def find_best_permutation_transition_qap(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    *,
+    n_init: int = 16,
+    rng: Optional[Union[int, np.random.Generator]] = None,
+) -> np.ndarray:
+    """
+    Align ``T_cand`` to ``T_ref`` by Fast Approximate QAP (FAQ / Vogelstein).
+
+    Operates on the full transition matrix.  Maximises
+    ``trace(T_ref.T @ P @ T_cand @ P.T)``, i.e. finds one permutation
+    applied jointly to rows and columns
+    (``T_aligned = P T_cand P^T``).  Polynomial time; no ``K!``.
+
+    ``n_init`` restarts (1× barycenter, then randomized) keep the lowest
+    Frobenius cost.  Default 16: single-start FAQ often misses the
+    optimum when channel ``T̂``s are only approximately related by a
+    permutation (CPD probe / estimation noise); multi-start recovers
+    brute-level solutions in those regimes at negligible cost.
+    """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
+    if rng is not None and not isinstance(rng, np.random.Generator):
+        rng = np.random.default_rng(rng)
+
+    n_init = max(1, int(n_init))
+    inits: List[str] = ["barycenter"]
+    inits.extend(["randomized"] * (n_init - 1))
+
+    best_perm: Optional[np.ndarray] = None
+    best_cost = np.inf
+    for P0 in inits:
+        options: dict = {"maximize": True, "P0": P0}
+        if rng is not None:
+            options["rng"] = rng
+        res = quadratic_assignment(T_ref, T_cand, method="faq", options=options)
+        perm = np.asarray(res.col_ind, dtype=int)
+        cost = _transition_cost(T_ref, T_cand, perm)
+        if cost < best_cost:
+            best_cost = cost
+            best_perm = perm
+    assert best_perm is not None
+    return best_perm
+
+
+def _eigvecs_sorted_for_matching(T: np.ndarray) -> np.ndarray:
+    """
+    Right eigenvectors as columns, ordered by eigenvalue ``(Re, Im)``.
+
+    Rounding absorbs tiny numerical noise so two similar matrices share the
+    same eigenvalue sort order (including conjugate pairs).
+    """
+    w, V = np.linalg.eig(np.asarray(T, dtype=float))
+    key_real = np.round(np.real(w), decimals=10)
+    key_imag = np.round(np.imag(w), decimals=10)
+    order = np.lexsort((key_imag, key_real))
+    return V[:, order]
+
+
+def find_best_permutation_transition_spectral(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+) -> np.ndarray:
+    """
+    Spectral matching on ``T`` for ``T_ref ≈ P T_cand P^T`` (Umeyama-style).
+
+    Eigendecompose both transition matrices (``O(K^3)``), sort eigenvectors
+    by eigenvalue, take elementwise absolute values (phase/sign invariant),
+    then match **rows** with Hungarian.  The resulting ``perm`` is applied
+    jointly to rows and columns of ``T``.
+
+    Returns
+    -------
+    perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
+    """
+    # |V|: if V_ref ≈ P V_cand D (D unitary diagonal / phases), then
+    # |V_ref| ≈ P |V_cand| entrywise on magnitudes.
+    V_ref = np.abs(_eigvecs_sorted_for_matching(T_ref))
+    V_cand = np.abs(_eigvecs_sorted_for_matching(T_cand))
+    K = T_ref.shape[0]
+
+    cost = np.empty((K, K), dtype=float)
+    for i in range(K):
+        for j in range(K):
+            cost[i, j] = float(np.linalg.norm(V_ref[i, :] - V_cand[j, :]))
+
+    row_ind, col_ind = linear_sum_assignment(cost)
+    perm = np.empty(K, dtype=int)
+    perm[row_ind] = col_ind
+    return perm
+
+
+def transition_alignment_Pi(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    method: str = "brute",
+) -> np.ndarray:
+    """
+    Permutation matrix aligning ``T_cand`` onto ``T_ref`` labelling.
+
+    Always matches on ``T`` (never ``pi``).  Apply as ``Pi @ T @ Pi.T`` so
+    the same state relabelling hits rows and columns together.
+    """
+    if method == "brute":
+        return perm_to_matrix(find_best_permutation_transition_brute(T_ref, T_cand))
+    if method == "hungarian":
+        return find_best_permutation_hungarian(T_ref, T_cand)
+    if method == "qap":
+        return perm_to_matrix(find_best_permutation_transition_qap(T_ref, T_cand))
+    if method == "spectral":
+        return perm_to_matrix(find_best_permutation_transition_spectral(T_ref, T_cand))
+    raise ValueError(
+        f"method must be one of {TRANSITION_PERM_METHODS}, got {method!r}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Apply permutation
 # ---------------------------------------------------------------------------
 
 def perm_to_matrix(perm: np.ndarray) -> np.ndarray:
-    """Convert perm vector (aligned j <- cand perm[j]) to permutation matrix."""
+    """
+    Convert perm vector to permutation matrix ``P`` with ``P[i, perm[i]] = 1``.
+
+    Then ``(P T P.T)[i, j] = T[perm[i], perm[j]]`` — one joint row/column
+    relabelling.
+    """
     return np.eye(len(perm), dtype=float)[perm]
 
 
@@ -158,8 +311,10 @@ def apply_perm_to_params(
     pi: np.ndarray,
 ) -> Tuple[np.ndarray, List[np.ndarray], np.ndarray]:
     """
-    Relabel hidden states with perm.
-    T is permuted on both axes; O columns and pi entries on the state axis.
+    Relabel hidden states with one shared ``perm``.
+
+    ``T`` gets the joint row+column map ``T[perm][:, perm]``;
+    ``O`` columns and ``pi`` entries follow the same state order only.
     """
     T_new = T[np.ix_(perm, perm)]
     O_new = [O[:, perm] for O in O_list]
@@ -173,8 +328,10 @@ def apply_permutation(
     factor_matrices: list,
 ) -> Tuple[np.ndarray, list]:
     """
-    Apply permutation matrix Pi to T and column-stochastic factor matrices.
-    T_new = Pi T Pi^T,  F_new = F Pi^T
+    Apply permutation matrix ``Pi`` jointly to rows and columns of ``T``.
+
+    ``T_new = Pi @ T @ Pi.T``  (same state swap on both axes at once).
+    Factor matrices (emissions) are column-permuted: ``F_new = F @ Pi.T``.
     """
     T_perm = Pi @ T @ Pi.T
     factors_perm = [F @ Pi.T for F in factor_matrices]
@@ -193,10 +350,15 @@ def align_channels_by_transition(
     channel_weights: Optional[list] = None,
 ) -> Tuple[list, list]:
     """
-    Align each channel to a reference via transition-matrix matching.
+    Align each channel to a reference via **transition-matrix** matching.
 
-    Each channel may receive a **different** permutation.  Factor matrices
-    (emissions A/B/C or O) are permuted on the state column axis accordingly.
+    Matching is always on ``T`` (never ``pi``).  Each channel may get its
+    own ``perm``, applied jointly to that channel's ``T`` rows and columns
+    (``P T P^T``).  Factor matrices (emissions) are column-permuted to
+    match.
+
+    ``method`` ∈ ``TRANSITION_PERM_METHODS``:
+    ``brute``, ``hungarian``, ``qap``, ``spectral``.
 
     If ``channel_weights`` is supplied (one length-K vector per channel, e.g.
     ALS ``λ``), entries are permuted in place with the same ``Pi``.
@@ -211,11 +373,7 @@ def align_channels_by_transition(
     for n in range(N):
         if n == reference_channel:
             continue
-        if method == "brute":
-            perm = find_best_permutation_transition_brute(T_ref, Ts[n])
-            Pi = perm_to_matrix(perm)
-        else:
-            Pi = find_best_permutation_hungarian(T_ref, Ts[n])
+        Pi = transition_alignment_Pi(T_ref, Ts[n], method=method)
 
         Ts_aligned[n], factors_aligned[n] = apply_permutation(
             Pi, Ts[n], factor_groups[n]
@@ -235,7 +393,11 @@ def find_best_permutation_pi_brute(
     pi_ref: np.ndarray,
     pi_cand: np.ndarray,
 ) -> np.ndarray:
-    """Find perm minimising ||pi_ref - pi_cand[perm]||_2 (exact K! search)."""
+    """
+    Deprecated: do not use for channel alignment — match on ``T`` instead.
+
+    Kept only for niche diagnostics of stationary distributions.
+    """
     K = pi_ref.shape[0]
     best_cost = np.inf
     best_perm = np.arange(K)
@@ -252,7 +414,9 @@ def find_best_permutation_pi_hungarian(
     pi_ref: np.ndarray,
     pi_cand: np.ndarray,
 ) -> np.ndarray:
-    """Hungarian match on entry-wise pi distances.  O(K^3)."""
+    """
+    Deprecated: do not use for channel alignment — match on ``T`` instead.
+    """
     K = pi_ref.shape[0]
     cost = np.array([
         [abs(pi_ref[i] - pi_cand[j]) for j in range(K)]
@@ -271,34 +435,15 @@ def align_channels_by_pi(
     reference_channel: Optional[int] = None,
 ) -> Tuple[list, list]:
     """
-    Align each channel to a reference via stationary-distribution matching.
-
-    Each channel may receive a **different** permutation.  Factor matrices
-    are permuted on the state column axis accordingly.
+    Deprecated.  Cross-channel alignment must use ``align_channels_by_transition``
+    on ``T`` (joint row/column perm).  Raising so callers cannot silently
+    fall back to ``pi``.
     """
-    N = len(pis)
-    if reference_channel is None:
-        reference_channel = 0
-    pi_ref = pis[reference_channel]
-    pis_aligned = list(pis)
-    factors_aligned = list(factor_groups)
-
-    for n in range(N):
-        if n == reference_channel:
-            continue
-        if method == "brute":
-            perm = find_best_permutation_pi_brute(pi_ref, pis[n])
-            Pi = perm_to_matrix(perm)
-        else:
-            perm = find_best_permutation_pi_hungarian(pi_ref, pis[n])
-            Pi = perm_to_matrix(perm)
-
-        pis_aligned[n] = pis[n][perm]
-        _, factors_aligned[n] = apply_permutation(
-            Pi, np.eye(len(perm)), factor_groups[n]
-        )
-
-    return pis_aligned, factors_aligned
+    raise RuntimeError(
+        "pi-based channel alignment is disabled.  Pass per-channel transition "
+        "matrices to align_channels_by_transition(...): a single perm is "
+        "applied jointly to rows and columns of T (T[i,j] <- T[perm[i], perm[j]])."
+    )
 
 
 # Backward-compatible alias
@@ -367,7 +512,7 @@ def align_channels_by_C(
     -------
     O_aligned : list of N (D, K) emission matrices with consistent labelling
     """
-    from hmm_lib.utils.cpd_ops import als_update
+    from hmm_lib.utils.cpd.ops import als_update
 
     N = len(O)
     K = O[0].shape[1]

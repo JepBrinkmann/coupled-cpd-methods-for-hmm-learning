@@ -23,18 +23,17 @@ from hmm_lib.utils.math import (
     proj_col_stochastic,
     proj_simplex,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     DEFAULT_COUPLED_ALPHA,
     als_update,
     cpd_reconstruct_lambda,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     reconstruct_jpt_from_OTpi,
 )
 from hmm_lib.utils.metrics import FitResult
-from hmm_lib.utils.permutation import (
+from hmm_lib.utils.matching.permutation import (
     align_T_to_O_consensus,
-    align_channels_by_pi,
     align_channels_by_transition,
 )
 
@@ -69,10 +68,16 @@ class Structured_BCD_CPD:
         perm_method: str = "brute",
         align_signal: str = "T",
     ):
-        if perm_method not in {"brute", "hungarian"}:
-            raise ValueError(f"perm_method must be 'brute' or 'hungarian', got {perm_method!r}")
-        if align_signal not in {"T", "pi"}:
-            raise ValueError(f"align_signal must be 'T' or 'pi', got {align_signal!r}")
+        if perm_method not in {"brute", "hungarian", "qap", "spectral"}:
+            raise ValueError(
+                "perm_method must be 'brute', 'hungarian', 'qap', or 'spectral', "
+                f"got {perm_method!r}"
+            )
+        if align_signal != "T":
+            raise ValueError(
+                "align_signal must be 'T' (pi-based alignment is disabled; "
+                f"got {align_signal!r})"
+            )
         if init not in {"identity_perturbed", "random"}:
             raise ValueError(f"unknown init {init!r}")
         if lambda_T < 0:
@@ -196,17 +201,10 @@ class Structured_BCD_CPD:
                 T_per_channel.append(proj_col_stochastic(np.linalg.pinv(O[n]) @ C_hat))
 
             factor_groups = [[O[n]] for n in range(N)]
-            if self.align_signal == "T":
-                _, factor_groups = align_channels_by_transition(
-                    T_per_channel, factor_groups,
-                    method=self.perm_method, reference_channel=0,
-                )
-            else:
-                pis = [_stationary(T_n) for T_n in T_per_channel]
-                _, factor_groups = align_channels_by_pi(
-                    pis, factor_groups,
-                    method=self.perm_method, reference_channel=0,
-                )
+            _, factor_groups = align_channels_by_transition(
+                T_per_channel, factor_groups,
+                method=self.perm_method, reference_channel=0,
+            )
             O = [factor_groups[n][0] for n in range(N)]
 
             # ==============================================================
@@ -273,17 +271,10 @@ class Structured_BCD_CPD:
             C_hat = als_update(P3[n], A_n, O[n])
             T_per_channel.append(proj_col_stochastic(np.linalg.pinv(O[n]) @ C_hat))
         factor_groups = [[O[n]] for n in range(N)]
-        if self.align_signal == "T":
-            _, factor_groups = align_channels_by_transition(
-                T_per_channel, factor_groups,
-                method=self.perm_method, reference_channel=0,
-            )
-        else:
-            pis = [_stationary(T_n) for T_n in T_per_channel]
-            _, factor_groups = align_channels_by_pi(
-                pis, factor_groups,
-                method=self.perm_method, reference_channel=0,
-            )
+        _, factor_groups = align_channels_by_transition(
+            T_per_channel, factor_groups,
+            method=self.perm_method, reference_channel=0,
+        )
         O = [factor_groups[n][0] for n in range(N)]
         T, O, pi = align_T_to_O_consensus(T, O, pi)
 

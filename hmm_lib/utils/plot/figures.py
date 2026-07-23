@@ -1,5 +1,5 @@
 """
-hmm_lib.utils.plotting
+hmm_lib.utils.plot.figures
 ----------------------
 Visualisation utilities for HMMs and solver diagnostics.
 
@@ -11,6 +11,9 @@ plot_convergence          Loss / error vs iteration for one solver
 plot_convergence_multi    Overlaid convergence curves for multiple solvers
 plot_error_bars           Bar chart comparing final errors across methods
 plot_jpt_slice            2-D slice of a JPT tensor (fix middle index b)
+plot_jpt_3d               3-D scatter of non-negligible JPT entries
+plot_jpt_noise_gallery    Noise gallery: columns=SNR, rows=PDF|3-D|unfold
+plot_hmm_data_overview    Multichannel emissions + data + T + state path
 plot_jpt_unfold_comparison  Side-by-side mode-n unfolding of true vs empirical JPT
 plot_jpt_unfold_all_modes All three unfoldings in one figure
 plot_jpt_convergence      ||P^m - P^inf||_F vs m for multiple D values
@@ -28,16 +31,21 @@ from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 import seaborn as sns
 from typing import List, Optional, Dict, Tuple, Union
 
+from hmm_lib.utils.plot.style import (
+    MATLAB_LINES,
+    method_color,
+    method_marker,
+)
+
 
 # ---------------------------------------------------------------------------
 # Style defaults
 # ---------------------------------------------------------------------------
 
-_PALETTE = [
-    "#2196F3", "#F44336", "#4CAF50", "#FF9800", "#9C27B0", "#00BCD4",
-    "#795548", "#607D8B",
-]
+# MATLAB ColorOrder — used for anonymous series / heatmaps bars.
+_PALETTE = list(MATLAB_LINES)
 _CMAP_PROB  = "Blues"      # for probability matrices (0 to 1)
+_CMAP_AMP   = "jet"        # amplitude: blue (low) → red (high)
 _CMAP_DIFF  = "RdBu_r"    # for difference matrices
 _FIGSIZE_SINGLE = (10, 4)
 _FIGSIZE_COMPARE = (14, 5)
@@ -302,9 +310,13 @@ def plot_convergence_multi(
     for i, (name, hist) in enumerate(histories.items()):
         if not hist:
             continue
-        color = _PALETTE[i % len(_PALETTE)]
+        color = method_color(name, i)
+        marker = method_marker(name, i)
         iters = np.arange(1, len(hist) + 1)
-        ax.plot(iters, hist, color=color, lw=1.8, label=name, alpha=0.9)
+        ax.plot(
+            iters, hist, "-" + marker, color=color, lw=1.8, ms=5.5,
+            mec="white", mew=0.7, label=name, alpha=0.9,
+        )
 
     if log_y:
         vals = [v for h in histories.values() for v in h if v > 0]
@@ -352,7 +364,7 @@ def plot_jpt_convergence_normalized(
     **Bottom** — ``histories_emp_ref`` ($P_{\\mathrm{ref}} = \\hat P^{(m)}$);
     dashed line at ``floor_true`` $= \\|\\hat P^{(m)} - P_{\\mathrm{true}}\\|/\\|P_{\\mathrm{true}}\\|$.
 
-    See ``docs/jpt_convergence_and_floor.md``.
+    See ``docs/theory/jpt.md`` (sampling floor and convergence).
     """
     fig, (ax_top, ax_bottom) = plt.subplots(
         2, 1, figsize=figsize or (8, 9), sharex=True, sharey=True,
@@ -362,9 +374,13 @@ def plot_jpt_convergence_normalized(
         for i, (name, hist) in enumerate(histories.items()):
             if not hist:
                 continue
-            color = _PALETTE[i % len(_PALETTE)]
+            color = method_color(name, i)
+            marker = method_marker(name, i)
             iters = np.arange(1, len(hist) + 1)
-            ax.plot(iters, hist, color=color, lw=1.8, label=name, alpha=0.9)
+            ax.plot(
+                iters, hist, "-" + marker, color=color, lw=1.8, ms=5.0,
+                mec="white", mew=0.7, label=name, alpha=0.9,
+            )
         if show_floor:
             ax.axhline(
                 floor_true, color="0.35", ls="--", lw=1.5,
@@ -436,10 +452,12 @@ def plot_error_over_iterations(
 
     for i, (name, checkpoints) in enumerate(results_with_intermediate.items()):
         errors = [hmm_error(hmm_true, r)[error_key] for r in checkpoints]
+        color = method_color(name, i)
+        marker = method_marker(name, i)
         ax.plot(
             range(1, len(errors) + 1), errors,
-            color=_PALETTE[i % len(_PALETTE)],
-            lw=1.8, label=name, alpha=0.9,
+            "-" + marker, color=color, lw=1.8, ms=5.0,
+            mec="white", mew=0.7, label=name, alpha=0.9,
         )
 
     if log_y:
@@ -493,7 +511,7 @@ def plot_error_bars(
         bars = ax.bar(
             x + offset, vals, width,
             label=name,
-            color=_PALETTE[i % len(_PALETTE)],
+            color=method_color(name, i),
             alpha=0.85, edgecolor="white", linewidth=0.5,
         )
         # Value labels on bars
@@ -533,7 +551,7 @@ def plot_time_bars(
     vals = [times[m] for m in methods]
 
     fig, ax = plt.subplots(figsize=figsize or (max(6, len(methods) * 1.5), 4))
-    colors = [_PALETTE[i % len(_PALETTE)] for i in range(len(methods))]
+    colors = [method_color(m, i) for i, m in enumerate(methods)]
     bars = ax.bar(methods, vals, color=colors, alpha=0.85,
                   edgecolor="white", linewidth=0.5)
 
@@ -584,10 +602,27 @@ def plot_error_boxplot(
         medianprops=dict(color="black", lw=2),
         whiskerprops=dict(lw=1.2),
         capprops=dict(lw=1.2),
+        showfliers=False,
     )
-    for patch, color in zip(bp["boxes"], _PALETTE):
+    for i, (patch, name) in enumerate(zip(bp["boxes"], methods)):
+        color = method_color(name, i)
+        marker = method_marker(name, i)
         patch.set_facecolor(color)
         patch.set_alpha(0.75)
+        patch.set_edgecolor(color)
+        # Overlay trial points with method markers (colourblind cue).
+        vals = np.asarray(all_errors[name], dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            continue
+        jitter = (np.linspace(-0.12, 0.12, vals.size)
+                  if vals.size > 1 else np.zeros(1))
+        ax.plot(
+            np.full(vals.size, i + 1) + jitter, vals,
+            linestyle="none", marker=marker, markersize=6,
+            color=color, alpha=0.9, markeredgecolor="white",
+            markeredgewidth=0.5, zorder=3,
+        )
 
     if log_y:
         ax.set_yscale("log")
@@ -638,6 +673,587 @@ def plot_jpt_slice(
 
     if save_path:
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+    return fig
+
+
+def _jpt_volume_3d(
+    ax,
+    P: np.ndarray,
+    *,
+    vmax: float,
+    threshold_frac: float = 0.12,
+    cmap: str = _CMAP_AMP,
+    gamma: float = 0.35,
+    alpha_max: float = 0.55,
+    point_size: float = 70.0,
+) -> None:
+    """
+    Semi-transparent volumetric view of a JPT (white background, jet cmap).
+
+    Low amplitude → blue, high → red.  Near-white cells are suppressed by
+    the threshold so filled markers stay coloured.
+
+    Uses a robust (high-percentile) scale when a few outlier cells dominate
+    ``P.max()`` (e.g. edge-clipped noisy tensors), so the cloud remains
+    visible instead of only corner spikes.
+    """
+    D = P.shape[0]
+    P = np.asarray(P, dtype=float)
+    peak = max(float(P.max()), 1e-15)
+    # If max/mean is huge, a handful of cells own the colour scale — fall
+    # back to a high percentile so the diffuse mass still draws.
+    mean = float(P.mean())
+    if peak / max(mean, 1e-15) > 80.0:
+        vmax = max(float(np.quantile(P, 0.999)), 1e-15)
+    else:
+        vmax = max(float(vmax), 1e-15)
+    thr = threshold_frac * vmax
+    mask = P >= thr
+    if not np.any(mask):
+        flat = P.ravel()
+        n_keep = min(400, flat.size)
+        idx = np.argpartition(flat, -n_keep)[-n_keep:]
+        mask = np.zeros_like(P, dtype=bool)
+        mask.ravel()[idx] = True
+
+    a, b, c = np.where(mask)
+    vals = P[a, b, c]
+    # Draw low → high so red peaks sit on top of the blue haze
+    order = np.argsort(vals)
+    a, b, c, vals = a[order], b[order], c[order], vals[order]
+
+    # Map onto [0.20, 1] of jet so shown cells stay away from pale cyan/white
+    normed = np.clip(vals / vmax, 0.0, 1.0)
+    cmap_u = 0.20 + 0.80 * normed
+    colors = plt.get_cmap(cmap)(cmap_u)
+    colors[:, 3] = np.clip(0.12 + alpha_max * np.power(normed, gamma), 0.0, 0.75)
+
+    ax.set_facecolor("white")
+    ax.xaxis.pane.fill = True
+    ax.yaxis.pane.fill = True
+    ax.zaxis.pane.fill = True
+    pane = (0.96, 0.96, 0.96, 1.0)
+    ax.xaxis.pane.set_facecolor(pane)
+    ax.yaxis.pane.set_facecolor(pane)
+    ax.zaxis.pane.set_facecolor(pane)
+    ax.xaxis.pane.set_edgecolor((0.7, 0.7, 0.7, 0.8))
+    ax.yaxis.pane.set_edgecolor((0.7, 0.7, 0.7, 0.8))
+    ax.zaxis.pane.set_edgecolor((0.7, 0.7, 0.7, 0.8))
+    ax.tick_params(colors="0.25", labelsize=7)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.label.set_color("0.2")
+        axis.label.set_size(8)
+
+    ax.scatter(
+        a, b, c,
+        c=colors, s=point_size * (0.6 + 0.8 * normed), marker="s",
+        linewidths=0, depthshade=False,
+    )
+    for s, e in (
+        ((0, 0, 0), (D - 1, 0, 0)), ((0, 0, 0), (0, D - 1, 0)),
+        ((0, 0, 0), (0, 0, D - 1)), ((D - 1, D - 1, D - 1), (0, D - 1, D - 1)),
+        ((D - 1, D - 1, D - 1), (D - 1, 0, D - 1)),
+        ((D - 1, D - 1, D - 1), (D - 1, D - 1, 0)),
+        ((D - 1, 0, 0), (D - 1, D - 1, 0)), ((D - 1, 0, 0), (D - 1, 0, D - 1)),
+        ((0, D - 1, 0), (D - 1, D - 1, 0)), ((0, D - 1, 0), (0, D - 1, D - 1)),
+        ((0, 0, D - 1), (D - 1, 0, D - 1)), ((0, 0, D - 1), (0, D - 1, D - 1)),
+    ):
+        ax.plot(*zip(s, e), color=(0.55, 0.55, 0.55, 0.85), lw=0.7)
+
+    ax.set_xlim(0, D - 1)
+    ax.set_ylim(0, D - 1)
+    ax.set_zlim(0, D - 1)
+    ax.set_xlabel("a")
+    ax.set_ylabel("b")
+    ax.set_zlabel("c")
+    ax.view_init(elev=22, azim=125)  # +90° about the c-axis vs prior view
+    # Axes3D leaves large empty margins by default — zoom the cube to fill
+    # most of the subplot (this is the main “white space” source).
+    try:
+        ax.set_box_aspect((1.0, 1.0, 1.0), zoom=1.35)
+    except TypeError:  # pragma: no cover — older matplotlib
+        ax.set_box_aspect((1.0, 1.0, 1.0))
+        if hasattr(ax, "dist"):
+            ax.dist = 8.0
+
+
+def _side_title(
+    ax,
+    text: str,
+    *,
+    fontsize: float = 9,
+    x: float = -0.22,
+) -> None:
+    """Place a plot title vertically along the left side of the axes."""
+    if not text:
+        return
+    # Axes3D.text expects (x,y,z,s); use text2D for figure-plane labels.
+    text_fn = getattr(ax, "text2D", None)
+    if text_fn is not None:
+        text_fn(
+            x, 0.5, text,
+            transform=ax.transAxes,
+            rotation=90, va="center", ha="center",
+            fontsize=fontsize, color="0.15",
+            clip_on=False,
+        )
+    else:
+        ax.text(
+            x, 0.5, text,
+            transform=ax.transAxes,
+            rotation=90, va="center", ha="center",
+            fontsize=fontsize, color="0.15",
+            clip_on=False,
+        )
+
+
+def _plot_emission_pdfs(
+    ax,
+    O: np.ndarray,
+    *,
+    n_factor: int = 2,
+    title: Optional[str] = "Emission PDFs",
+    title_loc: str = "top",
+    title_fontsize: float = 11,
+    ylim: Optional[Tuple[float, float]] = None,
+) -> None:
+    """
+    Emission distributions as PDF-style curves.
+
+    Curves are evaluated on ``n_factor * D`` points (default 2×D) by
+    interpolating the D-bin emission matrix, so every panel uses the same
+    dense grid while tensors stay at alphabet size D.
+
+    ``title_loc``: ``"top"`` (default), ``"side"``, or ``"none"``.
+    ``ylim``: optional shared ``(ymin, ymax)`` (e.g. from the clean True
+    panel so noisy peaks visibly flatten).
+    """
+    D, K = O.shape
+    n_pts = max(n_factor, 1) * D
+    x_base = np.arange(D, dtype=float)
+    x_fine = np.linspace(0.0, D - 1.0, n_pts)
+    colors = plt.get_cmap("tab10")(np.linspace(0, 0.8, K))
+    ymax = 0.0
+    for k in range(K):
+        y = np.interp(x_fine, x_base, O[:, k])
+        ymax = max(ymax, float(y.max()))
+        ax.plot(
+            x_fine, y, "-", color=colors[k], lw=1.8,
+            label=rf"$k={k}$",
+        )
+    ax.set_xlim(-0.5, D - 0.5)
+    ax.set_xticks(np.linspace(0, D - 1, num=min(7, D), dtype=int))
+    if ylim is not None:
+        ax.set_ylim(ylim)
+    else:
+        ax.set_ylim(0.0, ymax * 1.15 if ymax > 0 else 1.0)
+    ax.set_xlabel("bin")
+    ax.set_ylabel("probability")
+    if title and title_loc == "side":
+        _side_title(ax, title, fontsize=title_fontsize, x=-0.28)
+    elif title and title_loc == "top":
+        ax.set_title(title, fontsize=title_fontsize, fontweight="bold", pad=8)
+    ax.grid(True, alpha=0.3)
+    ax.legend(fontsize=7, framealpha=0.9, loc="upper right")
+    _clean_axes(ax)
+
+
+def plot_hmm_data_overview(
+    *,
+    emissions: List[np.ndarray],
+    series: List[np.ndarray],
+    T: np.ndarray,
+    states: np.ndarray,
+    title: str = "Multichannel HMM: emissions, data, and hidden chain",
+    epsilon: Optional[float] = None,
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Schematic-style overview of a multichannel HMM.
+
+    Layout (``N`` channels)::
+
+        Emission PDFs_n  |  Data — channel n     (× N rows)
+        Transition T     |  State path over time
+
+    ``emissions[n]`` is ``(D, K)`` (discrete ``O`` or binned continuous
+    Gaussians).  ``series[n]`` is length-``m`` observations (continuous or
+    discrete).  ``states`` is the shared hidden path.
+    """
+    from matplotlib.collections import LineCollection
+    from matplotlib.gridspec import GridSpec
+
+    N = len(series)
+    if len(emissions) != N:
+        raise ValueError("emissions and series must have the same length N")
+    m = int(series[0].size)
+    K = int(T.shape[0])
+    t = np.arange(m)
+
+    n_rows = N + 1
+    fig_w, fig_h = figsize or (14.0, 2.15 * n_rows + 0.8)
+    fig = plt.figure(figsize=(fig_w, fig_h), facecolor="white")
+    fig.suptitle(title, fontsize=12, fontweight="bold", color="0.1", y=0.995)
+
+    gs = GridSpec(
+        n_rows, 2, figure=fig,
+        width_ratios=[1.05, 3.4],
+        height_ratios=[1.0] * n_rows,
+        left=0.06, right=0.98, top=0.93, bottom=0.07,
+        wspace=0.18, hspace=0.35,
+    )
+
+    # Shared y-lim for emission PDFs (first channel's peak scale).
+    o0 = np.asarray(emissions[0], dtype=float)
+    pdf_ylim = (0.0, float(o0.max()) * 1.15)
+    # Shared y-lim for continuous series across channels.
+    y_all = np.concatenate([np.asarray(s, dtype=float).ravel() for s in series])
+    y_lo, y_hi = float(np.min(y_all)), float(np.max(y_all))
+    y_pad = 0.06 * (y_hi - y_lo + 1e-12)
+    series_ylim = (y_lo - y_pad, y_hi + y_pad)
+
+    state_colors = plt.get_cmap("tab10")(np.linspace(0, 0.8, K))
+    # Dark colours for markers / traces (readable on white).
+    state_colors_dark = state_colors.copy()
+    state_colors_dark[:, :3] *= 0.55
+    # Near-white tints for optional state-path banding only.
+    state_colors_light = np.ones_like(state_colors)
+    state_colors_light[:, :3] = 1.0 - 0.10 * (1.0 - state_colors[:, :3])
+    state_colors_light[:, 3] = 1.0
+
+    for n in range(N):
+        ax_pdf = fig.add_subplot(gs[n, 0])
+        _plot_emission_pdfs(
+            ax_pdf, emissions[n],
+            title="Emission PDFs", title_loc="side", ylim=pdf_ylim,
+        )
+        ax_pdf.set_ylabel(f"ch {n + 1}", fontsize=9)
+        if ax_pdf.get_legend() is not None and n > 0:
+            ax_pdf.get_legend().remove()
+
+        ax_y = fig.add_subplot(gs[n, 1])
+        ax_y.set_facecolor("white")
+        y = np.asarray(series[n], dtype=float).ravel()
+        # Connected polyline; each segment coloured by the state at t.
+        pts = np.column_stack([t.astype(float), y])
+        segs = np.stack([pts[:-1], pts[1:]], axis=1)
+        seg_colors = [state_colors_dark[int(states[i])] for i in range(m - 1)]
+        ax_y.add_collection(LineCollection(
+            segs, colors=seg_colors, linewidths=0.95, alpha=0.95, zorder=2,
+        ))
+        ax_y.set_xlim(0, m - 1)
+        ax_y.set_ylim(series_ylim)
+        ax_y.set_ylabel("obs", fontsize=9)
+        ax_y.set_title(
+            f"Data — channel {n + 1}",
+            fontsize=11 if n == 0 else 10,
+            fontweight="bold" if n == 0 else "normal",
+            pad=6 if n == 0 else 4,
+        )
+        if n < N - 1:
+            ax_y.set_xticklabels([])
+        ax_y.grid(True, alpha=0.22, color="0.75")
+        _clean_axes(ax_y)
+
+    # Transition matrix: each column maps probability → white → state colour.
+    ax_T = fig.add_subplot(gs[N, 0])
+    rgba = np.ones((K, K, 4), dtype=float)
+    for j in range(K):
+        c = state_colors[j, :3]
+        for i in range(K):
+            v = float(np.clip(T[i, j], 0.0, 1.0))
+            rgba[i, j, :3] = (1.0 - v) * 1.0 + v * c
+            rgba[i, j, 3] = 1.0
+    ax_T.imshow(rgba, aspect="equal", interpolation="nearest")
+    ax_T.set_xticks(range(K))
+    ax_T.set_yticks(range(K))
+    ax_T.set_xticklabels([str(k) for k in range(K)])
+    ax_T.set_yticklabels([str(k) for k in range(K)])
+    for k, tick in enumerate(ax_T.get_xticklabels()):
+        tick.set_color(state_colors[k])
+        tick.set_fontweight("bold")
+    for k, tick in enumerate(ax_T.get_yticklabels()):
+        tick.set_color(state_colors[k])
+        tick.set_fontweight("bold")
+    ax_T.set_xlabel(r"from $x_t$", fontsize=9)
+    ax_T.set_ylabel(r"to $x_{t+1}$", fontsize=9)
+    ax_T.set_title("Transition $T$", fontsize=11, fontweight="bold", pad=6)
+    for i in range(K):
+        for j in range(K):
+            v = float(T[i, j])
+            ax_T.text(
+                j, i, f"{v:.3f}",
+                ha="center", va="center",
+                fontsize=7,
+                color="white" if v > 0.45 else "0.15",
+            )
+
+    # State path — bright background, dark coloured step segments.
+    ax_s = fig.add_subplot(gs[N, 1])
+    ax_s.set_facecolor("white")
+    for k in range(K):
+        mask = states == k
+        if not np.any(mask):
+            continue
+        ax_s.fill_between(
+            t, -0.5, K - 0.5, where=mask,
+            color=state_colors_light[k], alpha=1.0, linewidth=0,
+            label=rf"$k={k}$",
+        )
+    for k in range(K):
+        yk = np.full(m, np.nan, dtype=float)
+        yk[states == k] = float(k)
+        ax_s.plot(t, yk, color=state_colors_dark[k], lw=2.2, solid_capstyle="butt")
+    ax_s.set_xlim(0, m - 1)
+    ax_s.set_ylim(-0.5, K - 0.5)
+    ax_s.set_yticks(range(K))
+    ax_s.set_ylabel("state", fontsize=9)
+    ax_s.set_xlabel("time $t$", fontsize=10)
+    ax_s.set_title("State path over time", fontsize=11, fontweight="bold", pad=6)
+    ax_s.grid(True, axis="x", alpha=0.22, color="0.75")
+    ax_s.legend(fontsize=7, loc="upper right", ncol=min(K, 4), framealpha=0.95)
+    _clean_axes(ax_s)
+
+    n_trans = int(np.sum(states[1:] != states[:-1]))
+    diag = np.diag(T)
+    eps_txt = (
+        rf", $\varepsilon={epsilon:g}$ ($T\propto I+\varepsilon|Z|$, $Z\sim\mathcal{{N}}$)"
+        if epsilon is not None else ""
+    )
+    fig.text(
+        0.5, 0.01,
+        rf"$K={K}$, $N={N}$ channels, window $m={m}${eps_txt}, "
+        rf"$\mathrm{{diag}}(T)\in[{diag.min():.2f},{diag.max():.2f}]$, "
+        rf"transitions $= {n_trans}$",
+        ha="center", fontsize=8, style="italic", color="0.35",
+    )
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight",
+                    facecolor=fig.get_facecolor())
+    if show:
+        plt.show()
+    return fig
+
+
+def _format_gallery_snr(snr: float) -> str:
+    """Compact SNR string for gallery row labels."""
+    if not np.isfinite(snr) or snr <= 0:
+        return r"SNR $=\infty$"
+    log10 = float(np.log10(snr))
+    if abs(log10 - round(log10)) < 1e-9:
+        e = int(round(log10))
+        if e == 0:
+            return r"SNR $=1$"
+        return rf"SNR $=10^{{{e}}}$"
+    # Prefer plain integers when close (e.g. 20).
+    if abs(snr - round(snr)) < 1e-9 and 1 <= snr < 1000:
+        return rf"SNR $={int(round(snr))}$"
+    return rf"SNR $={snr:.3g}$"
+
+
+def _gallery_row_kind_snr(row) -> tuple[str, str]:
+    """
+    Normalize a gallery row to (kind_title, snr_text).
+
+    Accepts either the new dict form
+    ``{"kind": "true"|"empirical", "snr": float, "P": ...}``
+    or the legacy ``(label, P)`` tuple.
+    """
+    if isinstance(row, dict):
+        kind = str(row.get("kind", "empirical")).lower()
+        kind_title = "True" if kind.startswith("true") else "Empirical"
+        snr = float(row.get("snr", float("inf")))
+        return kind_title, _format_gallery_snr(snr)
+    # Legacy: (label, P)
+    label = str(row[0])
+    low = label.lower()
+    kind_title = "True" if "true" in low else "Empirical"
+    # Try to reuse SNR substring from the old label.
+    if "snr" in low or r"\infty" in label or "inf" in low:
+        # Keep the math SNR fragment if present after '(' .
+        if "(" in label and ")" in label:
+            inner = label[label.find("(") + 1:label.rfind(")")]
+            return kind_title, inner.strip()
+    return kind_title, label
+
+
+def plot_jpt_noise_gallery(
+    tensors,
+    *,
+    emissions: Optional[List[np.ndarray]] = None,
+    unfold_mode: int = 1,
+    threshold_frac: float = 0.12,
+    title: str = "JPT tensors under additive noise",
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> plt.Figure:
+    """
+    Gallery of JPT tensors under noise (transposed layout).
+
+    **Columns** = noise conditions (True / Empirical + SNR).
+    **Rows** = Emission PDFs | volumetric 3-D | mode unfolding.
+
+    ``tensors`` may be a list of dicts ``{"kind", "snr", "P"}`` or legacy
+    ``(label, P)`` tuples.
+    """
+    from hmm_lib.core.jpt import unfold
+    from matplotlib.colors import LogNorm
+    from matplotlib.gridspec import GridSpec
+
+    if not tensors:
+        raise ValueError("tensors must be non-empty")
+    if emissions is not None and len(emissions) != len(tensors):
+        raise ValueError("emissions must match tensors length")
+
+    n = len(tensors)  # noise columns
+    Ps = []
+    for row in tensors:
+        if isinstance(row, dict):
+            Ps.append(np.asarray(row["P"], dtype=float))
+        else:
+            Ps.append(np.asarray(row[1], dtype=float))
+
+    unfoldings = [unfold(P, unfold_mode) for P in Ps]
+    uvmax = max(float(U.max()) for U in unfoldings)
+    uvmax = max(uvmax, 1e-15)
+    positive = [float(U[U > 0].min()) for U in unfoldings if np.any(U > 0)]
+    uvmin = max(min(positive) if positive else uvmax * 1e-6, uvmax * 1e-5)
+
+    has_pdf = emissions is not None
+    n_view = 3 if has_pdf else 2
+    # Wide figure: one column per noise level, with breathing room.
+    fig_w = figsize[0] if figsize else max(2.85 * n + 2.0, 18.0)
+    fig_h = figsize[1] if figsize else (9.4 if has_pdf else 6.8)
+    fig = plt.figure(figsize=(fig_w, fig_h), facecolor="white")
+    fig.suptitle(title, fontsize=12, fontweight="bold", color="0.1", y=0.98)
+
+    # Col 0 = row labels; remaining = noise conditions.
+    width_ratios = [0.55] + [1.0] * n
+    if has_pdf:
+        height_ratios = [1.0, 1.35, 1.05]
+        view_names = [
+            "Emission PDFs",
+            "JPT (3-D)",
+            f"mode-{unfold_mode} unfolding (log)",
+        ]
+    else:
+        height_ratios = [1.35, 1.05]
+        view_names = [
+            "JPT (3-D)",
+            f"mode-{unfold_mode} unfolding (log)",
+        ]
+
+    gs = GridSpec(
+        n_view, n + 1, figure=fig,
+        width_ratios=width_ratios,
+        height_ratios=height_ratios,
+        left=0.03, right=0.91, top=0.88, bottom=0.07,
+        wspace=0.22, hspace=0.32,
+    )
+
+    log_norm = LogNorm(vmin=uvmin, vmax=uvmax)
+    im = None
+    col_meta = [_gallery_row_kind_snr(row) for row in tensors]
+    peak_means = [
+        float(P.max()) / max(float(P.mean()), 1e-15) for P in Ps
+    ]
+
+    # Shared PDF y-axis from the True (first) emission matrix so noisy
+    # panels show flattening instead of auto-rescaling.
+    pdf_ylim = None
+    if has_pdf:
+        o0 = np.asarray(emissions[0], dtype=float)
+        pdf_ylim = (0.0, float(o0.max()) * 1.15)
+
+    for v in range(n_view):
+        # --- left row label ---
+        ax_lab = fig.add_subplot(gs[v, 0])
+        ax_lab.set_axis_off()
+        ax_lab.text(
+            0.5, 0.5, view_names[v],
+            transform=ax_lab.transAxes,
+            ha="center", va="center",
+            fontsize=13, fontweight="bold", color="0.1",
+            rotation=90,
+        )
+
+        for j in range(n):
+            kind_title, snr_text = col_meta[j]
+            col_title = f"{kind_title}\n{snr_text}"
+            col_sub = f"max/mean={peak_means[j]:.1f}"
+
+            if has_pdf and v == 0:
+                ax = fig.add_subplot(gs[v, j + 1])
+                _plot_emission_pdfs(
+                    ax, emissions[j],
+                    title=None,
+                    title_loc="none",
+                    ylim=pdf_ylim,
+                )
+                # Legend only on the first noise column.
+                if j > 0 and ax.get_legend() is not None:
+                    ax.get_legend().remove()
+                if j == 0:
+                    ax.set_ylabel("probability")
+                else:
+                    ax.set_ylabel("")
+                ax.set_title(
+                    col_title, fontsize=11, fontweight="bold", pad=6,
+                )
+                ax.text(
+                    0.98, 0.98, col_sub,
+                    transform=ax.transAxes,
+                    ha="right", va="top",
+                    fontsize=7.5, style="italic", color="0.4",
+                )
+
+            elif (has_pdf and v == 1) or (not has_pdf and v == 0):
+                ax = fig.add_subplot(
+                    gs[v, j + 1], projection="3d", facecolor="white",
+                )
+                _jpt_volume_3d(
+                    ax, Ps[j],
+                    vmax=max(float(Ps[j].max()), 1e-15),
+                    threshold_frac=threshold_frac,
+                    cmap=_CMAP_AMP,
+                )
+                if not has_pdf:
+                    ax.set_title(
+                        col_title, fontsize=11, fontweight="bold", pad=6,
+                    )
+                    ax.text2D(
+                        0.98, 0.98, col_sub,
+                        transform=ax.transAxes,
+                        ha="right", va="top",
+                        fontsize=7.5, style="italic", color="0.4",
+                    )
+
+            else:
+                ax = fig.add_subplot(gs[v, j + 1])
+                U_plot = np.maximum(unfoldings[j], uvmin)
+                im = ax.imshow(
+                    U_plot, cmap=_CMAP_AMP, norm=log_norm,
+                    aspect="auto", interpolation="nearest",
+                )
+                ax.set_xlabel("flattened modes", fontsize=8)
+                if j == 0:
+                    ax.set_ylabel("row index", fontsize=8)
+                else:
+                    ax.set_ylabel("")
+
+    if im is not None:
+        cax = fig.add_axes([0.925, 0.10, 0.012, 0.28])
+        fig.colorbar(im, cax=cax, label="probability (log scale)")
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight",
+                    facecolor=fig.get_facecolor())
     if show:
         plt.show()
     return fig
@@ -933,7 +1549,7 @@ def plot_benchmark_summary(
         offset = (i - n_methods / 2 + 0.5) * width
         bars = ax1.bar(
             x + offset, vals, width,
-            label=name, color=_PALETTE[i % len(_PALETTE)],
+            label=name, color=method_color(name, i),
             alpha=0.85, edgecolor="white",
         )
         for bar, v in zip(bars, vals):
@@ -962,7 +1578,7 @@ def plot_benchmark_summary(
     # --- Time bars ---
     t_methods = list(times.keys())
     t_vals = [times[m] for m in t_methods]
-    colors = [_PALETTE[i % len(_PALETTE)] for i in range(len(t_methods))]
+    colors = [method_color(m, i) for i, m in enumerate(t_methods)]
     bars = ax2.bar(t_methods, t_vals, color=colors, alpha=0.85,
                    edgecolor="white")
     use_log_t = (

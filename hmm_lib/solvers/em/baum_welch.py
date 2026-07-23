@@ -36,7 +36,7 @@ from tqdm import tqdm
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.utils.math import proj_col_stochastic
 from hmm_lib.utils.metrics import FitResult
-from hmm_lib.utils.permutation import align_channels_by_transition
+from hmm_lib.utils.matching.permutation import align_channels_by_transition
 
 
 class BaumWelch:

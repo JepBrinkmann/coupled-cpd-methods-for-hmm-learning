@@ -143,8 +143,11 @@ class HMM:
         N : int
             Number of observation channels.
         epsilon : float
-            Controls diagonal dominance of T.  T = psi(I_K + eps * U[0,1]).
-            Smaller epsilon → slower mixing / more self-transitions.
+            Controls diagonal dominance of ``T``.  Constructed as
+            ``T = ψ(I + ε · |Z|)`` with ``Z_ij ~ N(0,1)`` i.i.d. (half-normal
+            noise), then column-stochastic projection ``ψ``.  Larger ``ε`` →
+            more off-diagonal mass / faster mixing; half-normal noise gives
+            more heterogeneous self-loops than ``U[0,1]``.
         emission_spread : float
             Controls separation between per-state emission means.
             Higher → more distinct emission distributions.
@@ -154,27 +157,43 @@ class HMM:
         if rng is None:
             rng = np.random.default_rng()
 
-        # Transition matrix: diagonally dominant
-        T_raw = np.eye(K) + epsilon * rng.uniform(0, 1, (K, K))
+        # Transition matrix: diagonally dominant with half-normal noise.
+        # |N(0,1)| has heavier tails than U[0,1], so self-loops differ more
+        # across columns after normalisation.
+        T_raw = np.eye(K) + epsilon * np.abs(rng.normal(size=(K, K)))
         T = _col_stochastic(T_raw)
 
         # Initial distribution: stationary of T
         pi = _stationary(T)
 
-        # Emission matrices: identical Gaussian bumps per channel, then shuffle
-        # state columns independently (e.g. [0,1,2,3] -> [3,1,0,2]).
+        # Emission matrices: shared Gaussian-bump template, then a distinct
+        # random state-column permutation per channel so no two channels
+        # share the same state→emission assignment (when K! allows).
+        import math
+
+        O_raw = np.zeros((D, K))
+        # Mild per-state width jitter so bumps are not identical clones
+        width0 = max(1.0, D / (K * emission_spread))
+        width_scale = 1.0 + 0.20 * np.linspace(-1.0, 1.0, K)
+        width_scale = rng.permutation(width_scale)
+        for k in range(K):
+            center = int((k + 0.5) * D / K)
+            width = max(1.0, width0 * float(width_scale[k]))
+            x = np.arange(D)
+            bump = np.exp(-0.5 * ((x - center) / width) ** 2)
+            O_raw[:, k] = bump
+        O_template = _col_stochastic(O_raw)
+
         O_list = []
+        used_perms: set[tuple[int, ...]] = set()
+        max_unique = math.factorial(K) if K <= 10 else N + 1
         for _ in range(N):
-            O_raw = np.zeros((D, K))
-            for k in range(K):
-                center = int((k + 0.5) * D / K)
-                width = max(1.0, D / (K * emission_spread))
-                x = np.arange(D)
-                bump = np.exp(-0.5 * ((x - center) / width) ** 2)
-                O_raw[:, k] = bump
-            O = _col_stochastic(O_raw)
-            state_perm = rng.permutation(K)
-            O_list.append(O[:, state_perm])
+            for _try in range(64):
+                perm = tuple(int(i) for i in rng.permutation(K))
+                if perm not in used_perms or len(used_perms) >= max_unique:
+                    break
+            used_perms.add(perm)
+            O_list.append(O_template[:, list(perm)])
 
         return cls(T=T, O=O_list, pi=pi)
 

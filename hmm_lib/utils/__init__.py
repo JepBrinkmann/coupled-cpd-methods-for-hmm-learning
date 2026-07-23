@@ -18,12 +18,12 @@ from hmm_lib.utils.math import (
     proj_col_simplex,
     khatri_rao,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     als_update,
     cpd_reconstruct_lambda,
     DEFAULT_COUPLED_ALPHA,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     hmm_to_cpd_factors,
     cpd_factors_to_hmm,
     reconstruct_jpt_from_OTpi,
@@ -32,10 +32,14 @@ from hmm_lib.utils.hmm_jpt import (
     normalized_jpt_mismatch,
     max_jpt_recon_discrepancy,
 )
-from hmm_lib.utils.permutation import (
+from hmm_lib.utils.matching.permutation import (
+    TRANSITION_PERM_METHODS,
     find_best_permutation_transition_brute,
     find_best_permutation_joint_emission_brute,
     find_best_permutation_hungarian,
+    find_best_permutation_transition_qap,
+    find_best_permutation_transition_spectral,
+    transition_alignment_Pi,
     perm_to_matrix,
     apply_perm_to_params,
     apply_permutation,
@@ -47,7 +51,7 @@ from hmm_lib.utils.permutation import (
     find_canonical_permutation_across_channels,
     align_fit_result,
 )
-from hmm_lib.utils.bounds import (
+from hmm_lib.utils.metrics.bounds import (
     BoundComponents,
     compute_bound,
     efficiency_ratio,
@@ -62,4 +66,49 @@ from hmm_lib.utils.bounds import (
     factor_channel_gain,
     factor_emission_conditioning,
     factor_mixing,
+)
+from hmm_lib.utils.plot.style import (
+    MATLAB_LINES,
+    MARKER_CYCLE,
+    METHOD_COLORS,
+    METHOD_MARKERS,
+    method_color,
+    method_marker,
+    method_palette,
+    method_markers,
+    series_style,
+    series_colors,
+    series_markers,
+)
+from hmm_lib.utils.emissions.continuous import (
+    bin_continuous,
+    bin_edges,
+    continuous_means,
+    default_signal_std,
+    effective_std,
+    emission_matrix_from_gaussians,
+    gaussian_bin_probs,
+    noise_std_from_snr,
+    sample_continuous,
+    sample_continuous_then_bin,
+    snr_power,
+    state_signal_stds,
+)
+from hmm_lib.utils.jpt.sharpen import (
+    TENSOR_METHODS,
+    background_subtract,
+    cp_project,
+    entropy_sharpen,
+    power_sharpen,
+    soft_threshold,
+)
+from hmm_lib.utils.emissions.denoise import (
+    OBS_METHODS,
+    estimate_noise_std_mad,
+    median_filter_1d,
+    mmse_blend,
+    snap_to_kmeans,
+    soft_gaussian_posterior_mean,
+    tv_denoise_1d,
+    wiener_filter_1d,
 )

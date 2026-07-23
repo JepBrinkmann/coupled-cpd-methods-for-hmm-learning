@@ -18,15 +18,15 @@ from hmm_lib.utils.math import (
     proj_col_simplex,
     proj_col_stochastic,
 )
-from hmm_lib.utils.cpd_ops import (
+from hmm_lib.utils.cpd.ops import (
     DEFAULT_COUPLED_ALPHA,
     als_update,
 )
-from hmm_lib.utils.hmm_jpt import (
+from hmm_lib.utils.jpt.hmm_jpt import (
     reconstruct_jpt_from_OTpi,
 )
 from hmm_lib.utils.metrics import FitResult
-from hmm_lib.utils.permutation import align_channels_by_transition
+from hmm_lib.utils.matching.permutation import align_channels_by_transition
 
 
 class Coupled_ALS_NNLS_CPD:

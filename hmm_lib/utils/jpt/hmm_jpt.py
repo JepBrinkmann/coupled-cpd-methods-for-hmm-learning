@@ -8,7 +8,7 @@ from typing import List, Tuple
 
 import numpy as np
 
-from hmm_lib.utils.cpd_ops import cpd_reconstruct_lambda
+from hmm_lib.utils.cpd.ops import cpd_reconstruct_lambda
 from hmm_lib.utils.math import proj_col_stochastic
 
 
