@@ -103,11 +103,11 @@ def parse_args() -> argparse.Namespace:
         dest="hard_lambda_T",
     )
     p.add_argument(
-        "--align-signal", choices=["T", "pi"], default=PIPELINE_ALIGN_SIGNAL,
+        "--align-signal", choices=["T"], default=PIPELINE_ALIGN_SIGNAL,
         dest="align_signal",
     )
     p.add_argument(
-        "--perm-method", choices=["brute", "hungarian"], default=None,
+        "--perm-method", choices=["brute", "hungarian", "qap", "spectral"], default=None,
         dest="perm_method",
     )
     p.add_argument("--no-plot", action="store_true")
@@ -127,7 +127,7 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
         seeds = [args.seed + i for i in range(args.n_trials)]
 
     if args.perm_method is None:
-        perm_method = "brute" if args.K <= 6 else "hungarian"
+        perm_method = "brute" if args.K <= 6 else "qap"
     else:
         perm_method = args.perm_method
 
@@ -256,7 +256,25 @@ def _plot_metric_side(
     for elt in ("whiskers", "caps", "medians"):
         for line in bp[elt]:
             line.set_color("black")
-    if log_box_y:
+    # Method markers on top of boxes (colourblind cue).
+    from hmm_lib.utils.plot.style import method_marker
+    for i, m in enumerate(methods):
+        vals = np.asarray(values[m], dtype=float)
+        vals = vals[np.isfinite(vals)]
+        if vals.size == 0:
+            continue
+        jitter = (np.linspace(-0.12, 0.12, min(vals.size, 40))
+                  if vals.size > 1 else np.zeros(1))
+        # Subsample for readability if many seeds.
+        if vals.size > 40:
+            idx = np.linspace(0, vals.size - 1, 40).astype(int)
+            vals = vals[idx]
+        ax_box.plot(
+            np.full(vals.size, i + 1) + jitter, vals,
+            linestyle="none", marker=method_marker(m, i), markersize=4.5,
+            color=palette[m], alpha=0.75, markeredgecolor="white",
+            markeredgewidth=0.4, zorder=3,
+        )    if log_box_y:
         ax_box.set_yscale("log")
     ax_box.set_ylabel(box_ylabel)
     ax_box.set_title(box_title, fontsize=11, fontweight="bold")
