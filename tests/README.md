@@ -8,7 +8,7 @@ tests/
   analysis/        JPT / multi-seed studies + notebooks
   notebooks/       Math, coupling, BW, BCD topics + results gallery
   output/
-    sweeps/        PNGs from sweep scripts
+    sweeps/        JSON checkpoints + PNGs from sweep scripts
     demos/         PNGs from test_pipeline.py
     analysis/      PNGs from analysis scripts
 ```
@@ -21,12 +21,13 @@ Explanations with LaTeX math and **inline** plots. See
 ```bash
 jupyter lab tests/notebooks/00_hmm_jpt_cpd_math.ipynb
 jupyter lab tests/demos/demo_pipeline.ipynb
-jupyter lab tests/notebooks/99_results_summary.ipynb   # embeds saved PNGs
+jupyter lab tests/notebooks/99_results_summary.ipynb   # plots sweeps from JSON
 ```
 
-Runnable topic notebooks use smaller defaults than the CLI sweeps. The summary
-notebook (`99_results_summary.ipynb`) only displays figures already under
-`tests/output/`.
+Sweep notebooks and `99_results_summary.ipynb` prefer `tests/output/sweeps/sweep_*.json`
+and **plot from that data** (not from saved PNGs). Mini sweep notebooks only
+refit when the JSON is missing (`FORCE_RERUN = True` to force). Demos/analysis
+still use PNG fallback until they grow JSON logs.
 
 ## Standard CP sweeps
 
@@ -48,9 +49,50 @@ python -m tests.sweeps.sweep_channels
 python -m tests.sweeps.sweep_samples
 python -m tests.sweeps.sweep_epsilon
 python -m tests.sweeps.sweep_emission_spread
+python -m tests.sweeps.sweep_noise
 python -m tests.sweeps.sweep_lambda_T
 python -m tests.sweeps.sweep_spread_lambda
 ```
+
+Continuous→bin additive noise (variance ratio \(\sigma_n^2/\sigma_{\mathrm{sig}}^2\)
+from 0 to 5, 20 points)::
+
+```bash
+python -m tests.sweeps.sweep_noise --num-points 20 --runs 20
+# crash-safe resume / replot:
+python -m tests.sweeps.sweep_noise --resume
+python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
+```
+
+Sweeps write per-trial JSON next to the PNG (e.g. `sweep_noise.json`) and
+accept `--resume` / `--replot-from`.
+
+Final figures (via `plot_sweep`): 1×2 **error | runtime** mean±std
+(`sweep_*.png`) and companion **boxplots** (`sweep_*_box.png`, stacked
+2×1 error above runtime; whiskers = 10–90%, markers = outliers only).
+Std / whiskers need `runs>1`. Per-trial GT-aligned fit artifacts go under
+`tests/output/sweeps/<name>_fits/`.
+
+Method colours / markers are shared across sweeps, demos, and analysis
+via `hmm_lib.utils.plot.style` (MATLAB ColorOrder + fixed markers per
+solver, so legends stay readable without relying on colour alone).
+
+### Permutation matching (aligners only)
+
+Cross-channel \(T\) alignment backends (`brute` / `hungarian` / `qap` /
+`spectral`), benchmarks, and the recommended **ε × observation-noise**
+protocol (high fixed \(m\ge 10^6\); not the same as ε×m) are documented in
+[`docs/permutation_matching.md`](../docs/permutation_matching.md).
+Default in code: brute for \(K\le 6\), qap for \(K\ge 7\).
+
+```bash
+# ε×noise heatmaps (K=4,6,8) + accuracy/time vs K
+python -m tests.sweeps.sweep_permutation
+python -m tests.sweeps.sweep_permutation --only heatmap --runs 5
+python -m tests.sweeps.sweep_permutation --only k-curve --runs 5
+# outputs: tests/output/sweeps/permutation/
+```
+
 
 All sweeps accept either an explicit value list (`--K-values 2 3 4`) or a range
 (`--K-min 2 --K-max 10 --num-points 20`), plus `--runs N` for trials per point.
@@ -92,15 +134,54 @@ python tests/demos/test_pipeline.py --emission-spread 1.0 --hard-lambda-T 0.1
 
 ## Analysis
 
-**JPT vs samples** — empirical vs true JPT error vs `m` (script:
-`tests/analysis/jpt_vs_samples.py`):
+**HMM data overview** — multichannel emissions, traces, $T$, state path
+(`tests/analysis/hmm_data_overview.py`; $T\propto I+\varepsilon|Z|$, default $\varepsilon=0.2$, $m=1000$):
+
+```bash
+python -m tests.analysis.hmm_data_overview
+```
+
+Writes `tests/output/analysis/hmm_data_overview.png`.
+
+**JPT vs samples** — normalised empirical vs **clean** true JPT error vs `m`
+(`tests/analysis/jpt_vs_samples.py` — 1×2: vary \(D\) at \(\sigma_n=0\);
+vary \(\sigma_n\) at fixed \(D\).  Data use \(\sigma_{\mathrm{eff}}\); never
+score against noisy \(O\)):
 
 ```bash
 python -m tests.analysis.jpt_vs_samples
-python -m tests.analysis.jpt_vs_samples --D-values 10 30 50 --m-max 1000000 --num-points 15
+python -m tests.analysis.jpt_vs_samples --D-values 10 30 50 --m-max 1000000 --n-points 15
 ```
 
-Writes `tests/output/analysis/jpt_vs_samples.png`.
+Writes `tests/output/analysis/jpt_vs_samples.png`.  Same clean-\(O\)
+protocol as `tests/sweeps/sweep_noise.py` (regression:
+`tests/test_clean_O_protocol.py`).
+
+Walkthrough notebook (HMM data + samples + gallery + recovery)::
+
+```bash
+jupyter notebook tests/analysis/nb_jpt_samples_and_noise.ipynb
+```
+
+**JPT noise tensors** — true vs empirical JPTs under additive noise
+(`tests/analysis/jpt_noise_tensors.py`):
+
+```bash
+python -m tests.analysis.jpt_noise_tensors
+```
+
+Writes `tests/output/analysis/jpt_noise_tensors.png`.
+
+**Noise recovery** — sharpen empirical JPTs / denoise continuous \(y\)
+before binning, score vs clean \(P_{\mathrm{true}}\)
+(`tests/analysis/jpt_noise_recovery.py`):
+
+```bash
+python -m tests.analysis.jpt_noise_recovery
+python -m tests.analysis.jpt_noise_recovery --m 2000000 --n-trials 5
+```
+
+Writes `tests/output/analysis/jpt_noise_recovery.png`.
 
 **Multi-seed benchmark:**
 
@@ -110,19 +191,34 @@ python -m tests.analysis.benchmark_many_seeds --n-trials 1000
 
 PINV_BCD defaults to **cold start** in all sweeps (no Coupled warm-start).
 
-Run scripts from the repository root. Direct paths and `python -m ...` both
-work via `tests/_bootstrap.py`.
+Run scripts from the repository root (`pip install -e .` recommended).
+Direct paths and `python -m ...` both work via `tests/_bootstrap.py`.
 
-## Overnight batch (~9 hours)
+## Overnight batch (~12–18 hours full at m=1e6 / 10 runs; ~half per phase)
 
 ```bash
-bash tests/run_overnight.sh
+bash tests/run_overnight.sh --list
+bash tests/run_overnight.sh --phase 1          # today
+bash tests/run_overnight.sh --phase 2          # tomorrow
 # or detached:
-nohup bash tests/run_overnight.sh >> tests/output/overnight/nohup.log 2>&1 &
+nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
 ```
 
-Runs all **Large run** sweep recipes (see `tests/run_overnight.sh`).
-Defaults: `RUNS=20`, `M=250000`, `EMISSION_SPREAD=2.0` (except spread-axis sweeps).
+Runs large-run sweep recipes (see `tests/run_overnight.sh`):
+
+- **phase 1:** states, emissions, epsilon, emission_spread, noise, lambda_T
+- **phase 2:** samples, channels, hard_variants, spread_lambda,
+  spread_lambda_structured, alpha_lambda_structured
+
+Defaults: `RUNS=10`, `M=1000000` (20 grid points). Pick jobs with
+`--only noise,states`. Later bump runs via `RUNS=20 bash … --phase 1`
+(JSON `--resume` appends trials). Optional skips: `SKIP_CHANNELS=1`, …
+
+Browse saved sweeps + fit histories::
+
+```bash
+.venv/bin/streamlit run tests/analysis/sweep_explorer.py
+```
 
 Analysis scripts (`jpt_vs_samples`, `benchmark_many_seeds`) are **not** included;
 run those separately if needed.

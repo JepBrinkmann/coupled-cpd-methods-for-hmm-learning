@@ -13,31 +13,34 @@ large multi-seed paper figures.
 | `02_bcd_variants.ipynb` | `tests/notebooks/` | PINV / NNLS / Mirror / Structured |
 | `03_baum_welch_multistream.ipynb` | `tests/notebooks/` | BW vs CPD |
 | `demo_pipeline.ipynb` | `tests/demos/` | Interactive end-to-end demo |
-| `nb_emission_spread.ipynb` | `tests/sweeps/` | Mini spread sweep |
-| `nb_samples.ipynb` | `tests/sweeps/` | Mini sample-size (m) sweep |
-| `nb_jpt_vs_samples.ipynb` | `tests/analysis/` | Empirical JPT floor |
-| `99_results_summary.ipynb` | `tests/notebooks/` | Gallery of saved PNGs (no recompute) |
+| `nb_emission_spread.ipynb` | `tests/sweeps/` | Spread sweep (JSON if present, else mini run) |
+| `nb_samples.ipynb` | `tests/sweeps/` | Samples sweep (JSON if present, else mini run) |
+| `nb_jpt_vs_samples.ipynb` | `tests/analysis/` | Mini JPT floor sketch |
+| `nb_jpt_samples_and_noise.ipynb` | `tests/analysis/` | HMM data + samples + noise gallery + recovery (PNG walkthrough) |
+| `99_results_summary.ipynb` | `tests/notebooks/` | Plot sweeps from JSON; PNG fallback for demos |
 
-## Math rendering (Cursor / VS Code)
+## Data-first plotting
 
-Use **`$...$` / `$$...$$` only**. Do **not** use LaTeX `\(...\)` / `\[...\]`:
-Markdown treats `\(` as an escaped parenthesis, which breaks inline math
-(that is why some formulae looked like `$(P)$`). Prefer
-`$\begin{aligned}...\end{aligned}$` over `align`, and avoid raw `[[A,B,C]]`
-(Markdown link syntax); use `$[\![A,B,C]\!]$`.
+Sweep notebooks and `99_results_summary.ipynb` load `tests/output/sweeps/sweep_*.json`
+when available and **plot from that data** (not from saved PNGs). Set
+`FORCE_RERUN = True` in a sweep notebook to ignore the log and refit. If the
+JSON is missing, mini notebooks run a small sweep and checkpoint it.
 
 ## Run
 
-From the repository root (so imports resolve)::
+Prefer an editable install so kernels always see `hmm_lib`::
 
 ```bash
+pip install -e .
 jupyter notebook tests/notebooks/
 # or
 jupyter lab tests/notebooks/00_hmm_jpt_cpd_math.ipynb
 ```
 
-Kernel: the project `.venv` (`ipykernel` installed). First cell of each
-runnable notebook calls `bootstrap()` to put the repo on `sys.path`.
+Kernel: the project `.venv` (`ipykernel` installed). The first code cell of
+each runnable notebook walks parents of `cwd` to run `tests/_bootstrap.py`,
+then calls `bootstrap()` — this fixes `ModuleNotFoundError: tests` when the
+notebook lives under `tests/analysis/` etc.
 
 ## Regenerating notebooks
 

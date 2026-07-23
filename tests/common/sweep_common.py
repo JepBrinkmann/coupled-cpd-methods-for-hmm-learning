@@ -15,10 +15,14 @@ These helpers:
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -34,21 +38,29 @@ from hmm_lib.solvers import (
     PINV_BCD_CPD, NNLS_BCD_CPD, Mirror_BCD_CPD, Structured_BCD_CPD,
     BaumWelch,
 )
-from hmm_lib.utils.permutation import align_fit_result
+from hmm_lib.utils.matching.permutation import align_fit_result
 from hmm_lib.utils.metrics import hmm_error
-from hmm_lib.utils.cpd_ops import DEFAULT_COUPLED_ALPHA
+from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
+from hmm_lib.utils.plot.style import (
+    METHOD_COLORS,
+    METHOD_MARKERS,
+    method_color,
+    method_marker,
+    method_palette,
+)
 
 
 # Shared fixed-problem defaults (each sweep script omits its swept axis).
 SWEEP_DEFAULT_K = 4
 SWEEP_DEFAULT_D = 30
 SWEEP_DEFAULT_N = 5
-SWEEP_DEFAULT_M = 250_000
+SWEEP_DEFAULT_M = 1_000_000
 SWEEP_DEFAULT_EPSILON = 0.1
 SWEEP_DEFAULT_EMISSION_SPREAD = 2.0
 SWEEP_DEFAULT_MAX_ITER = 1000
 SWEEP_DEFAULT_TOL = 1e-15
-SWEEP_DEFAULT_RUNS = 20
+SWEEP_DEFAULT_RUNS = 10
+SWEEP_DEFAULT_NUM_POINTS = 20
 
 # Method names in a fixed display order (standard CP comparison).
 CP_METHODS: Tuple[str, ...] = (
@@ -57,6 +69,9 @@ CP_METHODS: Tuple[str, ...] = (
 
 # Optional classical baseline (multistream shared-T EM).
 BW_METHOD = "BW_multistream"
+
+# Cross-channel T-alignment: brute K! for small K; QAP beyond this (time).
+DEFAULT_PERM_BRUTE_MAX_K = 6
 
 # BCD solver variants (no warm-start; fair cold-start comparison).
 HARD_VARIANT_METHODS: Tuple[str, ...] = (
@@ -73,18 +88,9 @@ DEFAULT_LAMBDA_T_VALUES: Tuple[float, ...] = (
     1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0, 100.0,
 )
 
-_DEFAULT_PALETTE = {
-    "Uncoupled":      "#1f77b4",
-    "Coupled":        "#d62728",
-    "Coupled_ALS_NNLS": "#e377c2",
-    "PINV_BCD":        "#2ca02c",
-    "Structured_BCD":  "#17becf",
-    "PINV_BCD_Lambda":  "#9467bd",
-    "PINV_BCD_Ridge":   "#9467bd",  # legacy alias
-    "NNLS_BCD":        "#ff7f0e",
-    "Mirror_BCD":      "#8c564b",
-    BW_METHOD:         "#00BCD4",
-}
+# Shared method colours / markers (MATLAB lines palette — see plot_style).
+_DEFAULT_PALETTE = METHOD_COLORS
+_PALETTE = METHOD_COLORS
 
 
 def with_optional_bw(
@@ -113,6 +119,11 @@ def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
         "--bw-max-samples", type=int, default=None,
         help="Cap BW sequence length (default: use full sweep m).",
     )
+    g.add_argument(
+        "--bw-runs", type=int, default=None,
+        help="Number of trials that also fit BW_multistream (default: all "
+             "--runs). Use a smaller value (e.g. 2) when BW is too slow.",
+    )
 
 
 def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
@@ -121,13 +132,14 @@ def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
         include_bw=bool(getattr(args, "include_bw", False)),
         bw_max_iter=int(getattr(args, "bw_max_iter", 100)),
         bw_max_samples=getattr(args, "bw_max_samples", None),
+        bw_runs=getattr(args, "bw_runs", None),
     )
 
 
 def cp_method_palette(include_bw: bool = False) -> Dict[str, str]:
     """Colour map for the standard CP comparison methods (+ optional BW)."""
     methods = with_optional_bw(CP_METHODS, include_bw)
-    return {m: _DEFAULT_PALETTE[m] for m in methods if m in _DEFAULT_PALETTE}
+    return method_palette(methods)
 
 
 def format_lambda_T(lam: float) -> str:
@@ -170,14 +182,18 @@ def spread_lambda_structured_methods(
 def build_spread_lambda_palette(
     methods: Tuple[str, ...],
 ) -> Dict[str, str]:
-    """Blue/red baselines; viridis shades for PINV_BCD λ=* curves."""
-    import matplotlib.cm as cm
+    """Named baselines from METHOD_COLORS; λ-curves from MATLAB ColorOrder."""
+    from hmm_lib.utils.plot.style import MATLAB_LINES
 
     palette = dict(_DEFAULT_PALETTE)
     pinv_lam = [m for m in methods if m.startswith("PINV_BCD λ=")]
-    cmap = cm.get_cmap("viridis")
+    # Skip blue/orange/yellow used by Uncoupled / Coupled_ALS / Coupled.
+    lam_colors = (
+        MATLAB_LINES[4], MATLAB_LINES[5], MATLAB_LINES[3], MATLAB_LINES[6],
+        MATLAB_LINES[0], MATLAB_LINES[1], MATLAB_LINES[2],
+    )
     for i, m in enumerate(pinv_lam):
-        palette[m] = cmap(i / max(len(pinv_lam) - 1, 1))
+        palette[m] = lam_colors[i % len(lam_colors)]
     return palette
 
 
@@ -196,6 +212,56 @@ class TrialResult:
     O_err: float
     elapsed_s: float
     n_iter: int
+    # Optional fit artifacts (for per-trial NPZ dumps; not needed for replot).
+    converged: bool = False
+    loss_history: Optional[List[float]] = None
+    T_delta_history: Optional[List[float]] = None
+    O_delta_history: Optional[List[float]] = None
+    T: Optional[np.ndarray] = None
+    O: Optional[List[np.ndarray]] = None
+    pi: Optional[np.ndarray] = None
+    # Reproducibility: problem RNG seed vs optional per-method init seed.
+    problem_seed: Optional[int] = None
+    init_seed: Optional[int] = None
+
+
+def resolve_trial_seeds(
+    *,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
+    seed: Optional[int] = None,
+) -> Tuple[Optional[int], Optional[int]]:
+    """
+    Resolve ``(problem_seed, default_init_seed)``.
+
+    ``seed`` is the legacy single-seed argument (problem + init).
+    When ``init_seed`` is omitted, init defaults to the problem seed.
+    """
+    if problem_seed is not None:
+        ps = int(problem_seed)
+    elif seed is not None:
+        ps = int(seed)
+    else:
+        ps = None
+
+    if init_seed is not None:
+        ini = int(init_seed)
+    elif problem_seed is None and seed is not None:
+        ini = int(seed)
+    else:
+        ini = ps
+    return ps, ini
+
+
+def method_init_seed(
+    default_init: Optional[int],
+    init_seeds: Optional[Mapping[str, int]],
+    method: str,
+) -> Optional[int]:
+    """Per-method init seed; falls back to ``default_init`` (usually problem seed)."""
+    if init_seeds is not None and method in init_seeds:
+        return int(init_seeds[method])
+    return default_init
 
 
 # ---------------------------------------------------------------------------
@@ -237,6 +303,9 @@ def _score_aligned(
     res,
     hmm: HMM,
     perm_method: str,
+    *,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
 ) -> TrialResult:
     aligned = align_fit_result(res, hmm, method=perm_method)
     err = hmm_error(hmm, aligned)
@@ -245,8 +314,20 @@ def _score_aligned(
         total_err=err["total"],
         T_err=err["T"],
         O_err=err["O"],
-        elapsed_s=res.elapsed_s,
-        n_iter=res.n_iter,
+        elapsed_s=float(getattr(res, "elapsed_s", 0.0) or 0.0),
+        n_iter=int(getattr(res, "n_iter", 0) or 0),
+        converged=bool(getattr(res, "converged", False)),
+        loss_history=list(aligned.loss_history)
+        if getattr(aligned, "loss_history", None) is not None else None,
+        T_delta_history=list(aligned.T_delta_history)
+        if getattr(aligned, "T_delta_history", None) is not None else None,
+        O_delta_history=list(aligned.O_delta_history)
+        if getattr(aligned, "O_delta_history", None) is not None else None,
+        T=np.asarray(aligned.T, dtype=float),
+        O=[np.asarray(o, dtype=float) for o in aligned.O],
+        pi=np.asarray(aligned.pi, dtype=float),
+        problem_seed=None if problem_seed is None else int(problem_seed),
+        init_seed=None if init_seed is None else int(init_seed),
     )
 
 
@@ -278,16 +359,22 @@ def _maybe_bw_trial(
     perm_method: str,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    problem_seed: Optional[int] = None,
+    init_seeds: Optional[Mapping[str, int]] = None,
 ) -> List[TrialResult]:
     if not include_bw:
         return out
     if data is None:
         raise ValueError("include_bw=True requires raw observation ``data``")
+    bw_seed = method_init_seed(seed, init_seeds, BW_METHOD)
     res = fit_bw_multistream(
-        data, D=hmm.D, K=hmm.K, seed=seed,
+        data, D=hmm.D, K=hmm.K, seed=bw_seed,
         max_iter=bw_max_iter, max_samples=bw_max_samples,
     )
-    out.append(_score_aligned(BW_METHOD, res, hmm, perm_method))
+    out.append(_score_aligned(
+        BW_METHOD, res, hmm, perm_method,
+        problem_seed=problem_seed, init_seed=bw_seed,
+    ))
     return out
 
 
@@ -308,6 +395,7 @@ def fit_cp_methods(
     hard_warm_start: bool = False,
     structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
+    init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
     Fit Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD CPDs.
@@ -318,22 +406,29 @@ def fit_cp_methods(
 
     ``perm_method`` controls internal (cross-channel) state alignment for
     Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD.
+    Matching is always on transition matrices ``T`` with one joint
+    row/column permutation (``T[i,j] <- T[perm[i], perm[j]]``).
     Brute-force K! search is exact but costs O(K! * K^2) per call, which
     becomes prohibitive at K >= 7.  When ``perm_method`` is None we default
-    to 'brute' for K <= 6 and 'hungarian' (O(K^3)) otherwise.
+    to 'brute' for K <= 6 and 'qap' (FAQ on T) otherwise.
 
-    ``align_signal`` selects the cross-channel matching signal for
-    PINV_BCD and Structured_BCD: ``'T'`` (per-channel transition
-    estimates) or ``'pi'`` (stationary distribution of each estimate).
+    ``align_signal`` must be ``'T'`` (pi-based alignment is disabled).
+
+    ``seed`` is the default init RNG seed for every method.  Optional
+    ``init_seeds`` overrides that per method name (for init-stability studies
+    on a fixed problem).
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
+        perm_method = "brute" if K <= 6 else "qap"
 
-    rng_u = np.random.default_rng(seed)
-    rng_c = np.random.default_rng(seed)
-    rng_a = np.random.default_rng(seed)
-    rng_h = np.random.default_rng(seed)
-    rng_s = np.random.default_rng(seed)
+    def _rng(method: str):
+        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+
+    rng_u = _rng("Uncoupled")
+    rng_c = _rng("Coupled")
+    rng_a = _rng("Coupled_ALS_NNLS")
+    rng_h = _rng("PINV_BCD")
+    rng_s = _rng("Structured_BCD")
 
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -393,13 +488,26 @@ def trial_errors(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
+    init_seeds: Optional[Mapping[str, int]] = None,
 ) -> List[TrialResult]:
-    """Fit all CP methods (and optional BW), GT-align, return error stats."""
+    """
+    Fit all CP methods (and optional BW), GT-align, return error stats.
+
+    ``problem_seed`` is recorded for reproducibility (HMM/JPT already built).
+    ``init_seed`` defaults to the problem seed; ``init_seeds`` overrides per
+    method.  Legacy ``seed`` sets both when the dedicated args are omitted.
+    """
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "hungarian"
+        perm_method = "brute" if hmm.K <= 6 else "qap"
+
+    ps, default_init = resolve_trial_seeds(
+        problem_seed=problem_seed, init_seed=init_seed, seed=seed,
+    )
 
     results = fit_cp_methods(
-        jpts, K=hmm.K, seed=seed,
+        jpts, K=hmm.K, seed=default_init,
         max_iter=max_iter, tol=tol,
         perm_method=perm_method,
         hard_lambda_T=hard_lambda_T,
@@ -408,15 +516,21 @@ def trial_errors(
         hard_warm_start=hard_warm_start,
         structured_alpha=structured_alpha,
         align_signal=align_signal,
+        init_seeds=init_seeds,
     )
     out: List[TrialResult] = [
-        _score_aligned(name, results[name], hmm, perm_method)
+        _score_aligned(
+            name, results[name], hmm, perm_method,
+            problem_seed=ps,
+            init_seed=method_init_seed(default_init, init_seeds, name),
+        )
         for name in CP_METHODS
     ]
     return _maybe_bw_trial(
         out, hmm, data,
-        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        include_bw=include_bw, seed=default_init, perm_method=perm_method,
         bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+        problem_seed=ps, init_seeds=init_seeds,
     )
 
 
@@ -430,6 +544,539 @@ def default_output_dir(category: str = "sweeps") -> str:
     out = os.path.join(root, "output", category)
     os.makedirs(out, exist_ok=True)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Sweep JSON I/O (per-trial errors for replot / resume)
+# ---------------------------------------------------------------------------
+
+SWEEP_JSON_SCHEMA = 1
+
+
+@contextmanager
+def quiet_nested_tqdm():
+    """
+    Disable nested ``tqdm`` bars (solvers, JPT, samplers) for the duration.
+
+    Outer sweep bars should be created *outside* this context.  Prevents
+    ``2>&1 | tee`` logs from becoming unreadable tqdm spam.
+
+    Patches ``tqdm.std.tqdm.__init__`` so already-imported ``from tqdm import
+    tqdm`` aliases in solvers still go quiet (``TQDM_DISABLE`` is unreliable).
+    """
+    import tqdm.std as tqdm_std
+
+    real_init = tqdm_std.tqdm.__init__
+
+    def quiet_init(self, *args, **kwargs):
+        kwargs["disable"] = True
+        return real_init(self, *args, **kwargs)
+
+    tqdm_std.tqdm.__init__ = quiet_init  # type: ignore[method-assign]
+    try:
+        yield
+    finally:
+        tqdm_std.tqdm.__init__ = real_init  # type: ignore[method-assign]
+
+
+def add_results_cli_args(parser: argparse.ArgumentParser) -> None:
+    """JSON checkpoint / resume / replot flags shared by sweep scripts."""
+    g = parser.add_argument_group("Results JSON (checkpoint / replot)")
+    g.add_argument(
+        "--results-json", type=str, default=None,
+        help="Path for per-trial JSON results "
+             "(default: <output-dir>/<sweep_name>.json).",
+    )
+    g.add_argument(
+        "--resume", action="store_true",
+        help="Resume from existing results JSON; skip completed trials.",
+    )
+    g.add_argument(
+        "--replot-from", type=str, default=None,
+        help="Skip fitting; load this JSON and replot only.",
+    )
+
+
+def resolve_results_json(
+    args: argparse.Namespace,
+    out_dir: str,
+    default_basename: str,
+) -> str:
+    """Resolve ``--results-json`` or ``<out_dir>/<default_basename>``."""
+    path = getattr(args, "results_json", None)
+    if path:
+        return path
+    return os.path.join(out_dir, default_basename)
+
+
+def fits_dir_for_results_json(results_path: str) -> str:
+    """
+    Companion directory for per-trial fit NPZs.
+
+    ``tests/output/sweeps/sweep_noise.json`` →
+    ``tests/output/sweeps/sweep_noise_fits/``.
+    """
+    base, _ = os.path.splitext(results_path)
+    return base + "_fits"
+
+
+def trial_fit_npz_path(
+    fits_dir: str,
+    value_idx: int,
+    trial_idx: int,
+    method: str,
+) -> str:
+    safe = method.replace("/", "_").replace(" ", "_")
+    return os.path.join(
+        fits_dir, f"v{value_idx:03d}_t{trial_idx:02d}_{safe}.npz",
+    )
+
+
+def save_trial_fit_artifact(
+    fits_dir: str,
+    value_idx: int,
+    trial_idx: int,
+    tr: TrialResult,
+    *,
+    sweep_value: Any = None,
+) -> str:
+    """
+    Write one GT-aligned fit to a compressed NPZ (histories + final params).
+
+    Does **not** store ``jpt_recon_history`` (too large).  Load with
+    ``load_trial_fit_artifact``.
+    """
+    os.makedirs(fits_dir, exist_ok=True)
+    path = trial_fit_npz_path(fits_dir, value_idx, trial_idx, tr.method)
+    payload: Dict[str, Any] = {
+        "method": np.asarray(tr.method),
+        "value_idx": np.int32(value_idx),
+        "trial_idx": np.int32(trial_idx),
+        "total_err": np.float64(tr.total_err),
+        "T_err": np.float64(tr.T_err),
+        "O_err": np.float64(tr.O_err),
+        "elapsed_s": np.float64(tr.elapsed_s),
+        "n_iter": np.int32(tr.n_iter),
+        "converged": np.bool_(tr.converged),
+        "loss_history": np.asarray(tr.loss_history or [], dtype=float),
+        "T_delta_history": np.asarray(tr.T_delta_history or [], dtype=float),
+        "O_delta_history": np.asarray(tr.O_delta_history or [], dtype=float),
+    }
+    if tr.problem_seed is not None:
+        payload["problem_seed"] = np.int64(tr.problem_seed)
+    if tr.init_seed is not None:
+        payload["init_seed"] = np.int64(tr.init_seed)
+    if sweep_value is not None:
+        try:
+            payload["sweep_value"] = np.float64(float(sweep_value))
+        except (TypeError, ValueError):
+            payload["sweep_value"] = np.asarray(str(sweep_value))
+    if tr.T is not None:
+        payload["T"] = np.asarray(tr.T, dtype=float)
+    if tr.pi is not None:
+        payload["pi"] = np.asarray(tr.pi, dtype=float)
+    if tr.O is not None:
+        payload["n_channels"] = np.int32(len(tr.O))
+        for n, On in enumerate(tr.O):
+            payload[f"O_{n}"] = np.asarray(On, dtype=float)
+    tmp = path + ".tmp.npz"
+    np.savez_compressed(tmp, **payload)
+    os.replace(tmp, path)
+    return path
+
+
+def load_trial_fit_artifact(path: str) -> Dict[str, Any]:
+    """Load a ``save_trial_fit_artifact`` NPZ into a plain dict."""
+    with np.load(path, allow_pickle=False) as z:
+        out: Dict[str, Any] = {k: z[k] for k in z.files}
+    # Scalars / strings to Python types.
+    for key in ("method",):
+        if key in out:
+            out[key] = str(out[key])
+    for key in ("value_idx", "trial_idx", "n_iter", "n_channels",
+                "problem_seed", "init_seed"):
+        if key in out:
+            out[key] = int(out[key])
+    for key in ("total_err", "T_err", "O_err", "elapsed_s", "sweep_value"):
+        if key in out and np.ndim(out[key]) == 0:
+            out[key] = float(out[key])
+    if "converged" in out:
+        out["converged"] = bool(out["converged"])
+    if "n_channels" in out:
+        out["O"] = [out.pop(f"O_{n}") for n in range(out["n_channels"])]
+    return out
+
+
+def _json_safe(obj: Any) -> Any:
+    """Convert numpy scalars/arrays and paths into JSON-serializable forms."""
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    if isinstance(obj, (np.floating, np.integer)):
+        return obj.item()
+    if isinstance(obj, float):
+        if np.isnan(obj) or np.isinf(obj):
+            return None
+        return float(obj)
+    if isinstance(obj, (str, int, bool)) or obj is None:
+        return obj
+    return str(obj)
+
+
+def _raw_from_dict_lists(
+    methods: Tuple[str, ...],
+    n_values: int,
+    errors: Optional[Dict[str, List[List[float]]]] = None,
+    times: Optional[Dict[str, List[List[float]]]] = None,
+) -> Tuple[Dict[str, Dict[int, List[float]]], Dict[str, Dict[int, List[float]]]]:
+    raw: Dict[str, Dict[int, List[float]]] = {
+        m: {i: [] for i in range(n_values)} for m in methods
+    }
+    raw_time: Dict[str, Dict[int, List[float]]] = {
+        m: {i: [] for i in range(n_values)} for m in methods
+    }
+    if errors:
+        for m in methods:
+            if m not in errors:
+                continue
+            for i, vals in enumerate(errors[m]):
+                if i < n_values:
+                    raw[m][i] = [float(x) for x in vals]
+    if times:
+        for m in methods:
+            if m not in times:
+                continue
+            for i, vals in enumerate(times[m]):
+                if i < n_values:
+                    raw_time[m][i] = [float(x) for x in vals]
+    return raw, raw_time
+
+
+def _dict_lists_from_raw(
+    methods: Tuple[str, ...],
+    n_values: int,
+    raw: Dict[str, Dict[int, List[float]]],
+    raw_time: Dict[str, Dict[int, List[float]]],
+) -> Tuple[Dict[str, List[List[float]]], Dict[str, List[List[float]]]]:
+    errors = {
+        m: [list(raw[m][i]) for i in range(n_values)] for m in methods
+    }
+    times = {
+        m: [list(raw_time[m][i]) for i in range(n_values)] for m in methods
+    }
+    return errors, times
+
+
+def _summary_to_jsonable(
+    summary: Dict[str, Dict[str, np.ndarray]],
+    methods: Tuple[str, ...],
+) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for m in methods:
+        s = summary[m]
+        block: Dict[str, Any] = {}
+        for key, val in s.items():
+            if key in ("trials", "time_trials"):
+                block[key] = [np.asarray(v, dtype=float).tolist() for v in val]
+            else:
+                block[key] = np.asarray(val, dtype=float).tolist()
+        out[m] = block
+    return out
+
+
+def _empty_problem_seeds(n_values: int) -> Dict[int, List[int]]:
+    return {i: [] for i in range(n_values)}
+
+
+def _problem_seeds_from_lists(
+    n_values: int,
+    lists: Optional[List[List[Any]]] = None,
+) -> Dict[int, List[int]]:
+    out = _empty_problem_seeds(n_values)
+    if not lists:
+        return out
+    for i, vals in enumerate(lists):
+        if i < n_values:
+            out[i] = [int(x) for x in vals]
+    return out
+
+
+def _problem_seed_lists(
+    n_values: int,
+    raw_seeds: Dict[int, List[int]],
+) -> List[List[int]]:
+    return [list(raw_seeds[i]) for i in range(n_values)]
+
+
+def _synthesize_problem_seeds(
+    *,
+    n_values: int,
+    n_done_per_value: List[int],
+    meta: Dict[str, Any],
+    seeds_fallback: Optional[List[int]] = None,
+) -> Dict[int, List[int]]:
+    """Backfill problem seeds for older checkpoints that lack them."""
+    out = _empty_problem_seeds(n_values)
+    seed0 = meta.get("seed0")
+    seeds_list = seeds_fallback or meta.get("seeds") or meta.get("problem_seed_list")
+    for i in range(n_values):
+        n = int(n_done_per_value[i]) if i < len(n_done_per_value) else 0
+        if seeds_list is not None:
+            out[i] = [int(seeds_list[j]) for j in range(min(n, len(seeds_list)))]
+        elif seed0 is not None:
+            out[i] = [int(seed0) + j for j in range(n)]
+        else:
+            out[i] = []
+    return out
+
+
+def save_sweep_results(
+    path: str,
+    *,
+    sweep_name: str,
+    param_name: str,
+    sweep_values: List,
+    methods: Tuple[str, ...],
+    raw: Dict[str, Dict[int, List[float]]],
+    raw_time: Dict[str, Dict[int, List[float]]],
+    meta: Optional[Dict[str, Any]] = None,
+    plot: Optional[Dict[str, Any]] = None,
+    summary: Optional[Dict[str, Dict[str, np.ndarray]]] = None,
+    problem_seeds: Optional[Dict[int, List[int]]] = None,
+) -> None:
+    """
+    Atomically write per-trial sweep results to JSON.
+
+    Stores full trial error/time lists so ``plot_sweep`` can be re-run without
+    refitting.  Safe to call after every trial (crash-resilient checkpoint).
+
+    ``problem_seeds`` is ``{value_idx: [seed_trial0, ...]}`` — the RNG seed used
+    to generate the shared HMM/JPT for each trial (init seeds default to this).
+    """
+    n_values = len(sweep_values)
+    errors, times = _dict_lists_from_raw(methods, n_values, raw, raw_time)
+    if summary is None:
+        summary = aggregate_sweep(sweep_values, raw, methods=methods)
+        _attach_timing(summary, sweep_values, raw_time, methods)
+
+    n_done = sum(len(raw[methods[0]][i]) for i in range(n_values)) if methods else 0
+    fits_dir = fits_dir_for_results_json(path)
+    if problem_seeds is None:
+        problem_seeds = _empty_problem_seeds(n_values)
+    payload = {
+        "schema_version": SWEEP_JSON_SCHEMA,
+        "sweep_name": sweep_name,
+        "param_name": param_name,
+        "sweep_values": _json_safe(list(sweep_values)),
+        "methods": list(methods),
+        "n_trials_completed": n_done,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+        "meta": _json_safe(meta or {}),
+        "plot": _json_safe(plot or {}),
+        "fits_dir": fits_dir,
+        "problem_seeds": _json_safe(_problem_seed_lists(n_values, problem_seeds)),
+        "errors": _json_safe(errors),
+        "times": _json_safe(times),
+        "summary": _summary_to_jsonable(summary, methods),
+    }
+
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2, sort_keys=False)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def load_sweep_results(
+    path: str,
+) -> Tuple[List, Dict[str, Dict[str, np.ndarray]], Dict[str, Any]]:
+    """
+    Load a sweep JSON into ``(sweep_values, summary, payload)``.
+
+    ``summary`` is rebuilt from per-trial ``errors`` / ``times`` so box/band
+    styles have the full trial lists.
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    if int(payload.get("schema_version", 0)) > SWEEP_JSON_SCHEMA:
+        raise ValueError(
+            f"Unsupported sweep JSON schema_version="
+            f"{payload.get('schema_version')} in {path}"
+        )
+    sweep_values = list(payload["sweep_values"])
+    methods = tuple(payload.get("methods") or list(payload.get("errors", {})))
+    raw, raw_time = _raw_from_dict_lists(
+        methods, len(sweep_values),
+        errors=payload.get("errors"),
+        times=payload.get("times"),
+    )
+    summary = aggregate_sweep(sweep_values, raw, methods=methods)
+    if any(raw_time[m][0] for m in methods if raw_time[m]):
+        _attach_timing(summary, sweep_values, raw_time, methods)
+    return sweep_values, summary, payload
+
+
+def try_resume_raw(
+    path: Optional[str],
+    *,
+    sweep_values: List,
+    methods: Tuple[str, ...],
+    resume: bool,
+    expected_meta: Optional[Dict[str, Any]] = None,
+) -> Tuple[
+    Dict[str, Dict[int, List[float]]],
+    Dict[str, Dict[int, List[float]]],
+    int,
+    Dict[int, List[int]],
+]:
+    """
+    Load checkpoint raw arrays when ``resume`` and the file exists.
+
+    Returns ``(raw, raw_time, n_skipped, problem_seeds)``.  Validates that
+    sweep_values and key meta fields (``m``, ``K``, ``D``, ``N``, …) match the
+    checkpoint so later ``--runs`` extensions can append trials without mixing
+    setups.
+    """
+    n_values = len(sweep_values)
+    raw, raw_time = _raw_from_dict_lists(methods, n_values)
+    problem_seeds = _empty_problem_seeds(n_values)
+    if not (resume and path and os.path.isfile(path)):
+        return raw, raw_time, 0, problem_seeds
+
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    prev_values = list(payload.get("sweep_values", []))
+    if len(prev_values) != n_values or not np.allclose(
+        np.asarray(prev_values, dtype=float),
+        np.asarray(sweep_values, dtype=float),
+        rtol=0, atol=1e-12,
+    ):
+        print(
+            f"WARNING: --resume ignored; sweep_values in {path} do not match "
+            f"the current grid.",
+            file=sys.stderr,
+        )
+        return raw, raw_time, 0, problem_seeds
+
+    if expected_meta:
+        prev_meta = dict(payload.get("meta") or {})
+        cfg = dict(prev_meta.get("base_config") or {})
+
+        def _lookup(key: str):
+            if key in prev_meta and prev_meta[key] is not None:
+                return prev_meta[key]
+            return cfg.get(key)
+
+        for key in ("m", "K", "D", "N", "epsilon", "emission_spread",
+                    "signal_std", "hard_lambda_T"):
+            if key not in expected_meta or expected_meta[key] is None:
+                continue
+            # Skip keys that are themselves the sweep axis.
+            if key == expected_meta.get("override_param"):
+                continue
+            prev = _lookup(key)
+            if prev is None:
+                continue
+            try:
+                same = float(prev) == float(expected_meta[key])
+            except (TypeError, ValueError):
+                same = prev == expected_meta[key]
+            if not same:
+                print(
+                    f"WARNING: --resume ignored; meta[{key!r}] mismatch in "
+                    f"{path}: checkpoint={prev!r}, current={expected_meta[key]!r}.",
+                    file=sys.stderr,
+                )
+                return raw, raw_time, 0, problem_seeds
+
+    prev_methods = tuple(payload.get("methods") or [])
+    for m in methods:
+        if m not in prev_methods and m not in (payload.get("errors") or {}):
+            print(
+                f"WARNING: method {m!r} missing from checkpoint; starting empty.",
+                file=sys.stderr,
+            )
+
+    raw, raw_time = _raw_from_dict_lists(
+        methods, n_values,
+        errors=payload.get("errors"),
+        times=payload.get("times"),
+    )
+    n_skipped = sum(len(raw[methods[0]][i]) for i in range(n_values))
+    stored = payload.get("problem_seeds")
+    if stored:
+        problem_seeds = _problem_seeds_from_lists(n_values, stored)
+    else:
+        n_done = [len(raw[methods[0]][i]) for i in range(n_values)]
+        problem_seeds = _synthesize_problem_seeds(
+            n_values=n_values,
+            n_done_per_value=n_done,
+            meta=dict(payload.get("meta") or {}),
+        )
+    print(f"Resuming from {path}  ({n_skipped} trials already done)")
+    return raw, raw_time, n_skipped, problem_seeds
+
+
+def _trial_already_done(
+    raw: Dict[str, Dict[int, List[float]]],
+    methods: Tuple[str, ...],
+    value_idx: int,
+    trial_idx: int,
+) -> bool:
+    if not methods:
+        return False
+    return len(raw[methods[0]][value_idx]) > trial_idx
+
+
+def _log_trial_line(
+    *,
+    sweep_name: str,
+    value: Any,
+    trial_idx: int,
+    n_trials: int,
+    done: int,
+    total: int,
+    trial_scores: Dict[str, float],
+    methods: Tuple[str, ...],
+    duration_s: Optional[float] = None,
+    eta_s: Optional[float] = None,
+) -> None:
+    """
+    One clean stdout line per completed trial (tee-friendly).
+
+    Prints **this trial's** per-method errors (not a running mean).  Includes
+    a wall-clock timestamp, trial duration, and optional ETA for the full
+    sweep from ``eta_s`` (seconds remaining).
+    """
+    from datetime import datetime
+
+    ts = datetime.now().strftime("%H:%M:%S")
+    scores = "  ".join(
+        f"{m}={trial_scores[m]:.4f}"
+        for m in methods
+        if m in trial_scores and np.isfinite(trial_scores[m])
+    )
+    extra = ""
+    if duration_s is not None:
+        extra += f"  dt={duration_s:.1f}s"
+    if eta_s is not None and np.isfinite(eta_s):
+        if eta_s >= 3600:
+            extra += f"  ETA={eta_s/3600:.1f}h"
+        elif eta_s >= 60:
+            extra += f"  ETA={eta_s/60:.1f}m"
+        else:
+            extra += f"  ETA={eta_s:.0f}s"
+    print(
+        f"{ts}  [{done}/{total}] {sweep_name}={_format_sweep_value(value).strip()}  "
+        f"trial={trial_idx + 1}/{n_trials}  {scores}{extra}",
+        flush=True,
+    )
 
 
 def _hard_solver_kwargs(
@@ -454,6 +1101,7 @@ def fit_hard_variants(
     lambda_T: float = 0.1,
     init: str = "identity_perturbed",
     init_epsilon: float = 0.1,
+    init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
     Fit Coupled (baseline) and cold-start BCD variants.
@@ -461,11 +1109,18 @@ def fit_hard_variants(
     All BCD solvers use identity-perturbed init and **no warm-start**.
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
+        perm_method = "brute" if K <= 6 else "qap"
 
-    rng_c = np.random.default_rng(seed)
-    rng_h = np.random.default_rng(seed)
-    rng_s = np.random.default_rng(seed)
+    def _rng(method: str):
+        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+
+    rng_c = _rng("Coupled")
+    rng_h = _rng("PINV_BCD")
+    rng_s = _rng("Structured_BCD")
+    # PINV_BCD_Lambda / NNLS / Mirror share PINV_BCD's seed unless overridden.
+    rng_lam = _rng("PINV_BCD_Lambda")
+    rng_nnls = _rng("NNLS_BCD")
+    rng_mirror = _rng("Mirror_BCD")
 
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -473,13 +1128,17 @@ def fit_hard_variants(
     ).fit(jpts)
 
     base_kw = dict(
-        K=K, max_iter=max_iter, tol=tol, rng=rng_h,
+        K=K, max_iter=max_iter, tol=tol,
         init=init, init_epsilon=init_epsilon, warm_start=None,
     )
-    r_hard = PINV_BCD_CPD(**base_kw, lambda_T=0.0, perm_method=perm_method).fit(jpts)
-    r_lam = PINV_BCD_CPD(**base_kw, lambda_T=lambda_T, perm_method=perm_method).fit(jpts)
-    r_nnls = NNLS_BCD_CPD(**base_kw, lambda_T=0.0).fit(jpts)
-    r_mirror = Mirror_BCD_CPD(**base_kw, lambda_T=0.0).fit(jpts)
+    r_hard = PINV_BCD_CPD(
+        **base_kw, rng=rng_h, lambda_T=0.0, perm_method=perm_method,
+    ).fit(jpts)
+    r_lam = PINV_BCD_CPD(
+        **base_kw, rng=rng_lam, lambda_T=lambda_T, perm_method=perm_method,
+    ).fit(jpts)
+    r_nnls = NNLS_BCD_CPD(**base_kw, rng=rng_nnls, lambda_T=0.0).fit(jpts)
+    r_mirror = Mirror_BCD_CPD(**base_kw, rng=rng_mirror, lambda_T=0.0).fit(jpts)
     r_struct = Structured_BCD_CPD(
         K=K, max_iter=max_iter, tol=tol, rng=rng_s,
         init=init, init_epsilon=init_epsilon, warm_start=None,
@@ -508,25 +1167,37 @@ def trial_hard_variant_errors(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
+    init_seeds: Optional[Mapping[str, int]] = None,
     **kwargs,
 ) -> List[TrialResult]:
     """GT-align and score each hard variant (+ optional BW)."""
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "hungarian"
+        perm_method = "brute" if hmm.K <= 6 else "qap"
 
+    ps, default_init = resolve_trial_seeds(
+        problem_seed=problem_seed, init_seed=init_seed, seed=seed,
+    )
     results = fit_hard_variants(
-        jpts, K=hmm.K, seed=seed,
+        jpts, K=hmm.K, seed=default_init,
         max_iter=max_iter, tol=tol,
         perm_method=perm_method, lambda_T=lambda_T,
+        init_seeds=init_seeds,
     )
     out: List[TrialResult] = [
-        _score_aligned(name, results[name], hmm, perm_method)
+        _score_aligned(
+            name, results[name], hmm, perm_method,
+            problem_seed=ps,
+            init_seed=method_init_seed(default_init, init_seeds, name),
+        )
         for name in HARD_VARIANT_METHODS
     ]
     return _maybe_bw_trial(
         out, hmm, data,
-        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        include_bw=include_bw, seed=default_init, perm_method=perm_method,
         bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+        problem_seed=ps, init_seeds=init_seeds,
     )
 
 
@@ -542,18 +1213,21 @@ def fit_spread_lambda_comparison(
     init_epsilon: float = 0.1,
     structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
+    init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
     Fit Uncoupled, Coupled, Structured_BCD (λ_T=0), and PINV_BCD
     at each λ_T (cold start, no warm-start).
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
+        perm_method = "brute" if K <= 6 else "qap"
 
-    rng_u = np.random.default_rng(seed)
-    rng_c = np.random.default_rng(seed)
-    rng_h = np.random.default_rng(seed)
-    rng_s = np.random.default_rng(seed)
+    def _rng(method: str):
+        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+
+    rng_u = _rng("Uncoupled")
+    rng_c = _rng("Coupled")
+    rng_s = _rng("Structured_BCD")
 
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -564,10 +1238,6 @@ def fit_spread_lambda_comparison(
         perm_method=perm_method, rng=rng_c,
     ).fit(jpts)
 
-    base_kw = dict(
-        K=K, max_iter=max_iter, tol=tol, rng=rng_h,
-        init=init, init_epsilon=init_epsilon, warm_start=None,
-    )
     struct_kw = dict(
         K=K, max_iter=max_iter, tol=tol, rng=rng_s,
         init=init, init_epsilon=init_epsilon, warm_start=None,
@@ -580,8 +1250,11 @@ def fit_spread_lambda_comparison(
         "Structured_BCD": Structured_BCD_CPD(**struct_kw).fit(jpts),
     }
     for lam in lambda_values:
-        out[pinv_bcd_lambda_method_name(lam)] = PINV_BCD_CPD(
-            **base_kw, lambda_T=lam,
+        name = pinv_bcd_lambda_method_name(lam)
+        out[name] = PINV_BCD_CPD(
+            K=K, max_iter=max_iter, tol=tol, rng=_rng(name),
+            init=init, init_epsilon=init_epsilon, warm_start=None,
+            lambda_T=lam,
             perm_method=perm_method, align_signal=align_signal,
         ).fit(jpts)
     return out
@@ -600,6 +1273,7 @@ def fit_spread_lambda_structured_comparison(
     alpha: float = DEFAULT_COUPLED_ALPHA,
     use_nnls_O: bool = False,
     align_signal: str = "T",
+    init_seeds: Optional[Mapping[str, int]] = None,
     **kwargs,
 ) -> Dict[str, "FitResult"]:
     """Alias for ``fit_spread_lambda_comparison`` (Structured at λ_T=0)."""
@@ -609,6 +1283,7 @@ def fit_spread_lambda_structured_comparison(
         init=init, init_epsilon=init_epsilon,
         structured_alpha=alpha,
         align_signal=align_signal,
+        init_seeds=init_seeds,
     )
 
 
@@ -625,29 +1300,41 @@ def trial_spread_lambda_errors(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
+    init_seeds: Optional[Mapping[str, int]] = None,
     **kwargs,
 ) -> List[TrialResult]:
     """GT-align and score Uncoupled, Coupled, PINV_BCD at each λ_T (+ optional BW)."""
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "hungarian"
+        perm_method = "brute" if hmm.K <= 6 else "qap"
 
+    ps, default_init = resolve_trial_seeds(
+        problem_seed=problem_seed, init_seed=init_seed, seed=seed,
+    )
     lam_tuple = tuple(lambda_values)
     methods = spread_lambda_methods(lam_tuple)
     results = fit_spread_lambda_comparison(
-        jpts, K=hmm.K, seed=seed,
+        jpts, K=hmm.K, seed=default_init,
         max_iter=max_iter, tol=tol,
         perm_method=perm_method, lambda_values=lam_tuple,
         structured_alpha=structured_alpha,
+        init_seeds=init_seeds,
         **{k: v for k, v in kwargs.items() if k in ("init", "init_epsilon")},
     )
     out: List[TrialResult] = [
-        _score_aligned(name, results[name], hmm, perm_method)
+        _score_aligned(
+            name, results[name], hmm, perm_method,
+            problem_seed=ps,
+            init_seed=method_init_seed(default_init, init_seeds, name),
+        )
         for name in methods
     ]
     return _maybe_bw_trial(
         out, hmm, data,
-        include_bw=include_bw, seed=seed, perm_method=perm_method,
+        include_bw=include_bw, seed=default_init, perm_method=perm_method,
         bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+        problem_seed=ps, init_seeds=init_seeds,
     )
 
 
@@ -665,6 +1352,9 @@ def trial_spread_lambda_structured_errors(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    problem_seed: Optional[int] = None,
+    init_seed: Optional[int] = None,
+    init_seeds: Optional[Mapping[str, int]] = None,
     **kwargs,
 ) -> List[TrialResult]:
     """GT-align and score spread×λ sweep methods (Structured at λ_T=0)."""
@@ -674,6 +1364,7 @@ def trial_spread_lambda_structured_errors(
         structured_alpha=alpha,
         data=data, include_bw=include_bw,
         bw_max_iter=bw_max_iter, bw_max_samples=bw_max_samples,
+        problem_seed=problem_seed, init_seed=init_seed, init_seeds=init_seeds,
         **{k: v for k, v in kwargs.items() if k in ("init", "init_epsilon")},
     )
 
@@ -766,13 +1457,22 @@ def aggregate_sweep(
         for i in range(V):
             vals = np.asarray(results[method][i], dtype=float)
             trials.append(vals)
-            means[i] = vals.mean()
-            stds[i] = vals.std()
-            medians[i] = np.median(vals)
-            q10[i] = np.quantile(vals, 0.10)
-            q25[i] = np.quantile(vals, 0.25)
-            q75[i] = np.quantile(vals, 0.75)
-            q90[i] = np.quantile(vals, 0.90)
+            if vals.size == 0:
+                means[i] = np.nan
+                stds[i] = np.nan
+                medians[i] = np.nan
+                q10[i] = np.nan
+                q25[i] = np.nan
+                q75[i] = np.nan
+                q90[i] = np.nan
+            else:
+                means[i] = vals.mean()
+                stds[i] = vals.std()
+                medians[i] = np.median(vals)
+                q10[i] = np.quantile(vals, 0.10)
+                q25[i] = np.quantile(vals, 0.25)
+                q75[i] = np.quantile(vals, 0.75)
+                q90[i] = np.quantile(vals, 0.90)
         summary[method] = {
             "mean": means, "std": stds,
             "median": medians,
@@ -869,6 +1569,11 @@ def run_sweep(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    results_path: Optional[str] = None,
+    resume: bool = False,
+    meta: Optional[Dict[str, Any]] = None,
+    plot: Optional[Dict[str, Any]] = None,
+    param_name: Optional[str] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     For each value in ``sweep_values``, set ``base_config[override_param] = v``,
@@ -877,66 +1582,36 @@ def run_sweep(
 
     Pass ``include_bw=True`` to also fit multistream Baum–Welch on the same
     sampled sequences (optional; much slower).
+
+    If ``results_path`` is set, per-trial errors/times are checkpointed to JSON
+    after every trial (crash-safe).  Pass ``resume=True`` to skip completed
+    trials from an existing file.
     """
     if seeds is None:
         seeds = list(range(n_trials))
     assert len(seeds) >= n_trials, "Need at least n_trials seeds."
 
     methods = with_optional_bw(CP_METHODS, include_bw)
-    raw: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in methods
-    }
-    raw_time: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in methods
-    }
-
-    total = len(sweep_values) * n_trials
-    bar = tqdm(
-        total=total,
-        desc=f"sweep[{sweep_name}]",
-        unit="trial",
-        disable=not show_progress,
-        leave=True,
+    return _run_sweep_loop(
+        sweep_name=sweep_name,
+        param_name=param_name or sweep_name,
+        sweep_values=sweep_values,
+        n_trials=n_trials,
+        base_config=base_config,
+        override_param=override_param,
+        seeds=seeds,
+        methods=methods,
+        trial_fn=None,
+        verbose=verbose,
+        show_progress=show_progress,
+        include_bw=include_bw,
+        bw_max_iter=bw_max_iter,
+        bw_max_samples=bw_max_samples,
+        results_path=results_path,
+        resume=resume,
+        meta=meta,
+        plot=plot,
     )
-    for i, v in enumerate(sweep_values):
-        cfg = dict(base_config)
-        cfg[override_param] = v
-        problem_cfg, solver_cfg = _split_config(cfg)
-        for j in range(n_trials):
-            hmm, jpts, data = make_problem(seed=seeds[j], **problem_cfg)
-            trials = trial_errors(
-                hmm, jpts, seed=seeds[j],
-                max_iter=solver_cfg.get("max_iter", 500),
-                tol=solver_cfg.get("tol", 1e-15),
-                hard_lambda_T=solver_cfg.get("hard_lambda_T", 0.0),
-                data=data,
-                include_bw=include_bw,
-                bw_max_iter=bw_max_iter,
-                bw_max_samples=bw_max_samples,
-            )
-            for tr in trials:
-                raw[tr.method][i].append(tr.total_err)
-                raw_time[tr.method][i].append(tr.elapsed_s)
-            running = {m: float(np.mean(raw[m][i])) for m in methods}
-            bar.set_postfix_str(
-                f"{sweep_name}={v}  "
-                + "  ".join(f"{m[0]}={running[m]:.3f}" for m in methods),
-                refresh=False,
-            )
-            bar.update(1)
-    bar.close()
-
-    if verbose:
-        for i, v in enumerate(sweep_values):
-            means = {m: float(np.mean(raw[m][i])) for m in methods}
-            print(
-                f"  [{sweep_name}={v}]  "
-                + "  ".join(f"{m}={means[m]:.4f}" for m in methods)
-            )
-
-    summary = aggregate_sweep(sweep_values, raw, methods=methods)
-    _attach_timing(summary, sweep_values, raw_time, methods)
-    return sweep_values, summary
 
 
 def run_custom_sweep(
@@ -953,6 +1628,11 @@ def run_custom_sweep(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    results_path: Optional[str] = None,
+    resume: bool = False,
+    meta: Optional[Dict[str, Any]] = None,
+    plot: Optional[Dict[str, Any]] = None,
+    param_name: Optional[str] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     Generic sweep runner: ``trial_fn(hmm, jpts, data=..., **solver_cfg) -> List[TrialResult]``.
@@ -960,18 +1640,76 @@ def run_custom_sweep(
     When ``include_bw`` is True, ``BW_multistream`` is appended to ``methods`` and
     ``data`` / BW kwargs are passed into ``trial_fn`` (which should forward them
     to ``_maybe_bw_trial`` / the ``trial_*`` helpers).
+
+    See ``run_sweep`` for ``results_path`` / ``resume`` JSON checkpointing.
     """
     if seeds is None:
         seeds = list(range(n_trials))
     assert len(seeds) >= n_trials
 
     methods = with_optional_bw(methods, include_bw)
-    raw: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in methods
-    }
-    raw_time: Dict[str, Dict[int, List[float]]] = {
-        m: {i: [] for i in range(len(sweep_values))} for m in methods
-    }
+    return _run_sweep_loop(
+        sweep_name=sweep_name,
+        param_name=param_name or sweep_name,
+        sweep_values=sweep_values,
+        n_trials=n_trials,
+        base_config=base_config,
+        override_param=override_param,
+        seeds=seeds,
+        methods=methods,
+        trial_fn=trial_fn,
+        verbose=verbose,
+        show_progress=show_progress,
+        include_bw=include_bw,
+        bw_max_iter=bw_max_iter,
+        bw_max_samples=bw_max_samples,
+        results_path=results_path,
+        resume=resume,
+        meta=meta,
+        plot=plot,
+    )
+
+
+def _run_sweep_loop(
+    *,
+    sweep_name: str,
+    param_name: str,
+    sweep_values: List,
+    n_trials: int,
+    base_config: Dict,
+    override_param: str,
+    seeds: List[int],
+    methods: Tuple[str, ...],
+    trial_fn,
+    verbose: bool,
+    show_progress: bool,
+    include_bw: bool,
+    bw_max_iter: int,
+    bw_max_samples: Optional[int],
+    results_path: Optional[str],
+    resume: bool,
+    meta: Optional[Dict[str, Any]],
+    plot: Optional[Dict[str, Any]],
+) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
+    """Shared trial loop for ``run_sweep`` / ``run_custom_sweep``."""
+    raw, raw_time, n_skipped, problem_seeds = try_resume_raw(
+        results_path,
+        sweep_values=sweep_values,
+        methods=methods,
+        resume=resume,
+        expected_meta={
+            **dict(base_config),
+            "override_param": override_param,
+            **(meta or {}),
+        },
+    )
+
+    meta_out = dict(meta or {})
+    meta_out.setdefault("n_trials", n_trials)
+    meta_out.setdefault("override_param", override_param)
+    meta_out.setdefault("base_config", dict(base_config))
+    meta_out.setdefault("seeds", list(seeds[:n_trials]))
+    meta_out.setdefault("init_seed_policy", "same_as_problem")
 
     total = len(sweep_values) * n_trials
     bar = tqdm(
@@ -980,31 +1718,88 @@ def run_custom_sweep(
         unit="trial",
         disable=not show_progress,
         leave=True,
+        initial=n_skipped,
     )
+    done = n_skipped
+
     for i, v in enumerate(sweep_values):
         cfg = dict(base_config)
         cfg[override_param] = v
         problem_cfg, solver_cfg = _split_config(cfg)
         for j in range(n_trials):
-            hmm, jpts, data = make_problem(seed=seeds[j], **problem_cfg)
-            trials = trial_fn(
-                hmm, jpts, seed=seeds[j],
-                data=data,
-                include_bw=include_bw,
-                bw_max_iter=bw_max_iter,
-                bw_max_samples=bw_max_samples,
-                **solver_cfg,
-            )
+            if _trial_already_done(raw, methods, i, j):
+                continue
+
+            problem_seed = int(seeds[j])
+            with quiet_nested_tqdm():
+                t_trial0 = time.perf_counter()
+                hmm, jpts, data = make_problem(seed=problem_seed, **problem_cfg)
+                if trial_fn is None:
+                    trials = trial_errors(
+                        hmm, jpts,
+                        problem_seed=problem_seed,
+                        max_iter=solver_cfg.get("max_iter", 500),
+                        tol=solver_cfg.get("tol", 1e-15),
+                        hard_lambda_T=solver_cfg.get("hard_lambda_T", 0.0),
+                        data=data,
+                        include_bw=include_bw,
+                        bw_max_iter=bw_max_iter,
+                        bw_max_samples=bw_max_samples,
+                    )
+                else:
+                    trials = trial_fn(
+                        hmm, jpts,
+                        seed=problem_seed,
+                        problem_seed=problem_seed,
+                        data=data,
+                        include_bw=include_bw,
+                        bw_max_iter=bw_max_iter,
+                        bw_max_samples=bw_max_samples,
+                        **solver_cfg,
+                    )
+                duration_s = time.perf_counter() - t_trial0
+
             for tr in trials:
                 raw[tr.method][i].append(tr.total_err)
                 raw_time[tr.method][i].append(tr.elapsed_s)
-            running = {m: float(np.mean(raw[m][i])) for m in methods}
+            problem_seeds[i].append(problem_seed)
+
+            done += 1
+            trial_scores = {tr.method: float(tr.total_err) for tr in trials}
+            eta_s = duration_s * (total - done)
+            _log_trial_line(
+                sweep_name=sweep_name, value=v, trial_idx=j,
+                n_trials=n_trials, done=done, total=total,
+                trial_scores=trial_scores, methods=methods,
+                duration_s=duration_s, eta_s=eta_s,
+            )
             bar.set_postfix_str(
-                f"{sweep_name}={v}  "
-                + "  ".join(f"{m[:4]}={running[m]:.3f}" for m in methods),
+                f"{sweep_name}={v}  dt={duration_s:.0f}s  "
+                + "  ".join(f"{m[0]}={trial_scores[m]:.3f}" for m in methods
+                            if m in trial_scores),
                 refresh=False,
             )
             bar.update(1)
+
+            if results_path:
+                fits_dir = fits_dir_for_results_json(results_path)
+                for tr in trials:
+                    save_trial_fit_artifact(
+                        fits_dir, i, j, tr, sweep_value=v,
+                    )
+                save_sweep_results(
+                    results_path,
+                    sweep_name=sweep_name,
+                    param_name=param_name,
+                    sweep_values=sweep_values,
+                    methods=methods,
+                    raw=raw,
+                    raw_time=raw_time,
+                    meta=meta_out,
+                    plot=plot,
+                    problem_seeds=problem_seeds,
+                )
+
     bar.close()
 
     if verbose:
@@ -1017,6 +1812,24 @@ def run_custom_sweep(
 
     summary = aggregate_sweep(sweep_values, raw, methods=methods)
     _attach_timing(summary, sweep_values, raw_time, methods)
+
+    if results_path:
+        save_sweep_results(
+            results_path,
+            sweep_name=sweep_name,
+            param_name=param_name,
+            sweep_values=sweep_values,
+            methods=methods,
+            raw=raw,
+            raw_time=raw_time,
+            meta=meta_out,
+            plot=plot,
+            summary=summary,
+            problem_seeds=problem_seeds,
+        )
+        print(f"Saved sweep results → {results_path}")
+        print(f"Fit artifacts       → {fits_dir_for_results_json(results_path)}/")
+
     return sweep_values, summary
 
 
@@ -1039,9 +1852,10 @@ def _plot_band(
       - individual trial points as faint dots (do not count as a band)
     """
     pal = palette or _PALETTE
-    for m in methods:
+    for i, m in enumerate(methods):
         s = summary[m]
-        color = pal.get(m, "#333333")
+        color = pal.get(m, method_color(m, i))
+        marker = METHOD_MARKERS.get(m, method_marker(m, i))
         med = s["median"]
         q10, q90 = s["q10"], s["q90"]
         if log_y:
@@ -1049,8 +1863,10 @@ def _plot_band(
             q90 = _safe_lower(q90)
             med = _safe_lower(med)
         ax.fill_between(x, q10, q90, color=color, alpha=0.20, linewidth=0)
-        ax.plot(x, med, "-", color=color, lw=2.0, label=m)
-        ax.plot(x, med, "o", color=color, ms=5, mec="white", mew=0.8)
+        ax.plot(
+            x, med, "-" + marker, color=color, lw=2.0, ms=5.5,
+            mec="white", mew=0.8, label=m,
+        )
         for xi, vals in zip(x, s["trials"]):
             if len(vals) <= 1:
                 continue
@@ -1059,63 +1875,243 @@ def _plot_band(
                     ".", color=color, alpha=0.25, ms=3)
 
 
+def _timing_summary_view(
+    summary: Dict[str, Dict[str, np.ndarray]],
+    methods: Tuple[str, ...],
+) -> Dict[str, Dict[str, np.ndarray]]:
+    """Remap ``time_*`` fields onto the usual mean/std/trials keys for plotting."""
+    out: Dict[str, Dict[str, np.ndarray]] = {}
+    for m in methods:
+        s = summary[m]
+        out[m] = {
+            "mean": s["time_mean"],
+            "std": s["time_std"],
+            "median": s.get("time_median", s["time_mean"]),
+            "q10": s["time_q10"],
+            "q90": s["time_q90"],
+            "trials": s["time_trials"],
+        }
+    return out
+
+
+def _format_box_tick(v: float, *, log_x: bool) -> str:
+    """Compact tick label for a sweep value on clustered box plots."""
+    if isinstance(v, (int, np.integer)) or float(v).is_integer():
+        iv = int(round(float(v)))
+        if abs(iv) >= 1000:
+            return f"{iv:.0e}"
+        return str(iv)
+    f = float(v)
+    a = abs(f)
+    if log_x or a >= 1e3 or (a > 0 and a < 1e-2):
+        return f"{f:.2g}"
+    if a >= 10:
+        return f"{f:.3g}"
+    return f"{f:.3g}"
+
+
+def perm_switch_x(
+    sweep_values,
+    *,
+    brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K,
+    categorical: bool = False,
+) -> Optional[float]:
+    """
+    X position of the brute → QAP switch, or ``None`` if the sweep does not
+    span both sides of the cutoff.
+
+    For continuous axes the line sits at ``brute_max_K + 0.5`` (between
+    ``K=6`` and ``K=7``).  For categorical box plots it sits midway between
+    the group centers of those two K values.
+    """
+    vals = np.asarray(sweep_values, dtype=float)
+    if vals.size == 0:
+        return None
+    lo = float(brute_max_K)
+    hi = float(brute_max_K + 1)
+    has_lo = np.any(vals <= lo)
+    has_hi = np.any(vals >= hi)
+    if not (has_lo and has_hi):
+        return None
+    if not categorical:
+        return lo + 0.5
+    # Box plots use 0..n-1 group indices over the plotted values.
+    idx_lo = [i for i, v in enumerate(vals) if abs(v - lo) < 1e-9]
+    idx_hi = [i for i, v in enumerate(vals) if abs(v - hi) < 1e-9]
+    if not idx_lo or not idx_hi:
+        # Nearest values on each side of the cut.
+        below = [(i, v) for i, v in enumerate(vals) if v <= lo]
+        above = [(i, v) for i, v in enumerate(vals) if v >= hi]
+        if not below or not above:
+            return None
+        i_lo = max(below, key=lambda t: t[1])[0]
+        i_hi = min(above, key=lambda t: t[1])[0]
+        return 0.5 * (float(i_lo) + float(i_hi))
+    return 0.5 * (float(idx_lo[-1]) + float(idx_hi[0]))
+
+
+def annotate_perm_switch(
+    fig,
+    axes,
+    sweep_values,
+    *,
+    brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K,
+    categorical: bool = False,
+    with_footnote: bool = True,
+) -> None:
+    """
+    Draw a vertical cutoff and a figure footnote for the default
+    brute (``K <= brute_max_K``) → QAP (``K >= brute_max_K+1``) switch.
+    """
+    xcut = perm_switch_x(
+        sweep_values, brute_max_K=brute_max_K, categorical=categorical,
+    )
+    if xcut is None:
+        return
+
+    ax_list = list(axes) if np.ndim(axes) else [axes]
+    for ax in ax_list:
+        if ax is None:
+            continue
+        ax.axvline(
+            xcut, color="0.25", ls="--", lw=1.4, zorder=4, alpha=0.9,
+        )
+        ax.text(
+            xcut, 0.98, "brute → QAP",
+            transform=ax.get_xaxis_transform(),
+            rotation=90, va="top", ha="right",
+            fontsize=8, color="0.25", fontweight="bold",
+            clip_on=False,
+        )
+
+    if not with_footnote:
+        return
+
+    note = (
+        f"* Cross-channel T-alignment switches at K={brute_max_K}: "
+        f"brute-force for K≤{brute_max_K} "
+        f"(exact, O(K!·K²)); QAP/FAQ for K≥{brute_max_K + 1} "
+        f"because brute becomes prohibitive."
+    )
+    fig.text(
+        0.5, 0.01, note,
+        ha="center", va="bottom", fontsize=7.5, style="italic",
+        color="0.25",
+    )
+
+
+def _populated_sweep_indices(
+    summary: Dict[str, Dict[str, np.ndarray]],
+    methods: Tuple[str, ...],
+    n_values: int,
+) -> List[int]:
+    """Indices with at least one finite trial for any method."""
+    out: List[int] = []
+    for i in range(n_values):
+        for m in methods:
+            vals = np.asarray(summary[m]["trials"][i], dtype=float)
+            if vals.size and np.any(np.isfinite(vals)):
+                out.append(i)
+                break
+    return out
+
+
 def _plot_box(
     ax, x, summary, *, log_y: bool, log_x: bool, methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
+    box_alpha: float = 0.55,
 ) -> None:
     """
-    Box plots per (sweep value, method).  Boxes are placed at the sweep
-    x positions and slightly offset per method so they don't overlap.
-    """
-    V = len(x)
-    n_methods = len(methods)
+    Clustered box plots: one group per sweep value, methods side-by-side.
 
-    # Width = 18% of nearest x-gap (in linear or log space).
-    if V >= 2:
-        if log_x:
-            log_x_arr = np.log10(np.maximum(x, 1e-12))
-            gap = float(np.min(np.diff(log_x_arr)))
-        else:
-            gap = float(np.min(np.diff(x)))
-    else:
-        gap = 1.0
-    box_w = 0.18 * abs(gap)
-    # Per-method offset within [-3w, +3w] centred at the sweep value.
-    offsets = (np.arange(n_methods) - (n_methods - 1) / 2.0) * box_w * 1.6
+    Whiskers use the 10–90% percentiles.  Only **outliers** (trials outside
+    those whiskers) are overplotted with method markers — inliers stay in
+    the box.  With a single trial the box collapses to a short stub.
+    """
+    x = np.asarray(x, dtype=float)
+    populated = _populated_sweep_indices(summary, methods, len(x))
+    if not populated:
+        return
+
+    n_methods = len(methods)
+    cluster_width = 0.82
+    box_w = cluster_width / max(n_methods, 1)
+    offsets = (np.arange(n_methods) - (n_methods - 1) / 2.0) * box_w
 
     pal = palette or _PALETTE
+    centers = np.arange(len(populated), dtype=float)
+    tick_labels = [_format_box_tick(float(x[i]), log_x=log_x) for i in populated]
+
     for k, m in enumerate(methods):
-        color = pal.get(m, "#333333")
-        positions = []
-        data = []
-        for i, xi in enumerate(x):
-            vals = summary[m]["trials"][i]
+        color = pal.get(m, method_color(m, k))
+        marker = METHOD_MARKERS.get(m, method_marker(m, k))
+        positions: List[float] = []
+        data: List[np.ndarray] = []
+        raw_trials: List[np.ndarray] = []
+        for g, i in enumerate(populated):
+            vals = np.asarray(summary[m]["trials"][i], dtype=float)
+            vals = vals[np.isfinite(vals)]
+            if vals.size == 0:
+                continue
             if log_y:
                 vals = _safe_lower(vals)
-            if log_x:
-                xi_pos = 10.0 ** (np.log10(max(xi, 1e-12)) + offsets[k])
-            else:
-                xi_pos = xi + offsets[k]
-            positions.append(xi_pos)
-            data.append(vals)
+            raw_trials.append(vals.copy())
+            plot_vals = vals
+            if vals.size == 1:
+                v = float(vals[0])
+                if log_y:
+                    plot_vals = np.array([v / (1.0 + 0.04), v, v * (1.0 + 0.04)])
+                else:
+                    eps = max(abs(v) * 0.04, 1e-12)
+                    plot_vals = np.array([v - eps, v, v + eps])
+            positions.append(float(centers[g] + offsets[k]))
+            data.append(plot_vals)
+
+        if not data:
+            continue
+
         bp = ax.boxplot(
-            data, positions=positions, widths=box_w,
+            data, positions=positions, widths=box_w * 0.85,
             patch_artist=True, manage_ticks=False,
             showfliers=True, whis=(10, 90),
+            flierprops=dict(
+                marker=marker, markersize=5.5,
+                markerfacecolor=color, markeredgecolor="white",
+                markeredgewidth=0.45, alpha=0.95, linestyle="none",
+            ),
         )
         for patch in bp["boxes"]:
             patch.set_facecolor(color)
-            patch.set_alpha(0.45)
+            patch.set_alpha(box_alpha)
             patch.set_edgecolor(color)
-        for elt in ("whiskers", "caps", "medians"):
+            patch.set_linewidth(1.0)
+        for elt in ("whiskers", "caps"):
             for line in bp[elt]:
                 line.set_color(color)
-        for fly in bp["fliers"]:
-            fly.set(marker=".", markerfacecolor=color,
-                    markeredgecolor=color, alpha=0.5)
-    # Legend proxy lines so the box plot still has a colour legend.
-    for m in methods:
-        ax.plot([], [], color=pal.get(m, "#333333"), lw=6, alpha=0.55, label=m)
+                line.set_alpha(0.85)
+                line.set_linewidth(1.0)
+        for line in bp["medians"]:
+            line.set_color("black")
+            line.set_alpha(0.75)
+            line.set_linewidth(1.1)
+        # Hide fliers for single-trial stubs (synthetic spread is not real data).
+        for fl, vals in zip(bp["fliers"], raw_trials):
+            if vals.size < 2:
+                fl.set_data([], [])
+
+        ax.plot(
+            [], [], linestyle="none", marker=marker, markersize=7,
+            color=color, markerfacecolor=color, alpha=0.9,
+            markeredgecolor="white", markeredgewidth=0.45,
+            label=m,
+        )
+
+    ax.set_xticks(centers)
+    ax.set_xticklabels(tick_labels, rotation=45 if len(populated) > 10 else 0,
+                       ha="right" if len(populated) > 10 else "center")
+    ax.set_xlim(centers[0] - 0.6, centers[-1] + 0.6)
+    ax.grid(True, axis="y", alpha=0.3, which="both")
+    ax.grid(False, axis="x")
 
 
 def _plot_time(
@@ -1126,30 +2122,98 @@ def _plot_time(
     methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
     log_x: bool = False,
+    log_y: bool = True,
+    style: str = "errorbar",
+    line_alpha: float = 0.55,
 ) -> None:
-    """Mean fit time per sweep x (averaged over trials), with trial scatter."""
+    """
+    Mean fit time per sweep x (averaged over trials).
+
+    ``style="errorbar"`` (default): mean +/- std (matches the error panels).
+    With one trial, std is 0 so caps collapse (still drawn).  With ``n>1``,
+    std bars appear.
+    ``style="band"``: mean line + 10-90% band + trial scatter.
+    """
     pal = palette or _PALETTE
-    for m in methods:
+    x = np.asarray(x, dtype=float)
+    all_lo: List[np.ndarray] = []
+    all_hi: List[np.ndarray] = []
+    for i, m in enumerate(methods):
         s = summary[m]
         if "time_mean" not in s:
             continue
-        color = pal.get(m, "#333333")
-        mean = s["time_mean"]
-        q10, q90 = s["time_q10"], s["time_q90"]
-        ax.fill_between(x, q10, q90, color=color, alpha=0.15, linewidth=0)
-        ax.plot(x, mean, "-o", color=color, lw=2.0, ms=5,
-                mec="white", mew=0.8, label=m)
-        for xi, vals in zip(x, s["time_trials"]):
-            if len(vals) <= 1:
-                continue
-            ax.plot(
-                np.full_like(vals, xi, dtype=float), vals,
-                ".", color=color, alpha=0.25, ms=3,
+        color = pal.get(m, method_color(m, i))
+        marker = METHOD_MARKERS.get(m, method_marker(m, i))
+        mean = np.asarray(s["time_mean"], dtype=float)
+        mask = np.isfinite(mean)
+        if not np.any(mask):
+            continue
+        xm, ym = x[mask], mean[mask]
+        if style == "errorbar":
+            std = np.asarray(s.get("time_std", np.zeros_like(mean)), dtype=float)
+            lo, hi = _errorbar_bounds(mean, std, log_y=log_y)
+            all_lo.append(lo[mask])
+            all_hi.append(hi[mask])
+            yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
+            ax.errorbar(
+                xm, ym, yerr=yerr, fmt="-" + marker, color=color, lw=2.0, ms=6.0,
+                capsize=3, capthick=1.0, elinewidth=1.0,
+                alpha=line_alpha, mec="white", mew=0.8, mfc=color,
+                label=m, zorder=2,
             )
+        else:
+            q10 = np.asarray(s["time_q10"], dtype=float)
+            q90 = np.asarray(s["time_q90"], dtype=float)
+            all_lo.append(q10[mask])
+            all_hi.append(q90[mask])
+            ax.fill_between(
+                xm, q10[mask], q90[mask], color=color, alpha=0.15, linewidth=0,
+            )
+            ax.plot(
+                xm, ym, "-" + marker, color=color, lw=2.0, ms=6.0,
+                alpha=line_alpha, mec="white", mew=0.8, label=m,
+            )
+            for xi, vals in zip(x, s["time_trials"]):
+                vals = np.asarray(vals, dtype=float)
+                if vals.size <= 1:
+                    continue
+                ax.plot(
+                    np.full(vals.size, xi, dtype=float), vals,
+                    ".", color=color, alpha=0.25, ms=3,
+                )
     ax.set_ylabel("Mean fit time (s)")
+    ax.set_title("Runtime (mean ± std over trials)", fontsize=10, fontweight="bold")
     ax.grid(True, alpha=0.3, which="both")
     if log_x:
         ax.set_xscale("log")
+    if log_y:
+        ax.set_yscale("log")
+    if all_lo and all_hi:
+        _set_data_axis_limits(
+            ax, x[np.isfinite(x)], np.concatenate(all_lo), np.concatenate(all_hi),
+            log_x=log_x, log_y=log_y,
+        )
+
+
+def _box_save_path(save_path: Optional[str]) -> Optional[str]:
+    """Derive ``…_box.png`` next to the main figure path."""
+    if not save_path:
+        return None
+    root, ext = os.path.splitext(save_path)
+    for suffix in ("_time", "_box"):
+        if root.endswith(suffix):
+            root = root[: -len(suffix)]
+    return f"{root}_box{ext or '.png'}"
+
+
+def _time_save_path(save_path: Optional[str]) -> Optional[str]:
+    """Derive ``…_time.png`` next to the error figure path (legacy helper)."""
+    if not save_path:
+        return None
+    root, ext = os.path.splitext(save_path)
+    if root.endswith("_time"):
+        return save_path
+    return f"{root}_time{ext or '.png'}"
 
 
 def build_summary_from_mean_std(
@@ -1207,9 +2271,14 @@ def _set_data_axis_limits(
     lo = np.asarray(lo, dtype=float)
     hi = np.asarray(hi, dtype=float)
     if log_x:
-        ax.set_xlim(x.min() * 0.92, x.max() * 1.08)
+        x_finite = x[np.isfinite(x)]
+        if x_finite.size:
+            ax.set_xlim(x_finite.min() * 0.92, x_finite.max() * 1.08)
     if log_y:
-        ax.set_ylim(lo.min() * 0.88, hi.max() * 1.12)
+        lo_f = lo[np.isfinite(lo)]
+        hi_f = hi[np.isfinite(hi)]
+        if lo_f.size and hi_f.size:
+            ax.set_ylim(lo_f.min() * 0.88, hi_f.max() * 1.12)
 
 
 def _plot_errorbar(
@@ -1224,36 +2293,50 @@ def _plot_errorbar(
     single_method: Optional[str] = None,
     show_legend: bool = True,
     title: Optional[str] = None,
+    line_alpha: float = 0.55,
 ) -> None:
-    """Mean +/- std error bars per method (or one method if ``single_method`` set)."""
+    """
+    Mean +/- std error bars per method (or one method if ``single_method`` set).
+
+    Std is population std over trials at each x.  With one trial, std=0 and
+    the caps vanish; with ``n>1`` they show.  Semi-transparent lines so
+    overlapping methods at the same x remain visible.
+    """
     pal = palette or _PALETTE
     plot_methods = (single_method,) if single_method else methods
     x = np.asarray(x, dtype=float)
     all_lo: List[np.ndarray] = []
     all_hi: List[np.ndarray] = []
-    for m in plot_methods:
+    for i, m in enumerate(plot_methods):
         s = summary[m]
-        color = pal.get(m, "#333333")
-        mean = s["mean"].astype(float)
-        std = s["std"].astype(float)
+        color = pal.get(m, method_color(m, i))
+        marker = METHOD_MARKERS.get(m, method_marker(m, i))
+        mean = np.asarray(s["mean"], dtype=float)
+        std = np.asarray(s["std"], dtype=float)
+        mask = np.isfinite(mean)
+        if not np.any(mask):
+            continue
         lo, hi = _errorbar_bounds(mean, std, log_y=log_y)
-        all_lo.append(lo)
-        all_hi.append(hi)
-        yerr = np.vstack([mean - lo, hi - mean])
+        all_lo.append(lo[mask])
+        all_hi.append(hi[mask])
+        xm, ym = x[mask], mean[mask]
+        yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
         label = m if show_legend else None
         ax.errorbar(
-            x, mean, yerr=yerr, fmt="-o", color=color, lw=2.0, ms=5,
-            capsize=3, capthick=1.0, elinewidth=1.0,
-            mec="white", mew=0.8, label=label,
+            xm, ym, yerr=yerr, fmt="-" + marker, color=color, lw=2.0, ms=6.0,
+            capsize=3, capthick=1.0, elinewidth=1.1,
+            alpha=line_alpha, mec="white", mew=0.8, mfc=color,
+            label=label, zorder=2,
         )
     if log_x:
         ax.set_xscale("log")
     if log_y:
         ax.set_yscale("log")
-    _set_data_axis_limits(
-        ax, x, np.concatenate(all_lo), np.concatenate(all_hi),
-        log_x=log_x, log_y=log_y,
-    )
+    if all_lo and all_hi:
+        _set_data_axis_limits(
+            ax, x[np.isfinite(x)], np.concatenate(all_lo), np.concatenate(all_hi),
+            log_x=log_x, log_y=log_y,
+        )
     ax.grid(True, alpha=0.3, which="both")
     if title:
         ax.set_title(title, fontsize=10, fontweight="bold")
@@ -1261,7 +2344,7 @@ def _plot_errorbar(
         ax.legend(framealpha=0.9, fontsize=8, ncol=2)
 
 
-def _plot_errorbar_layout(
+def _plot_error_time_layout(
     sweep_values: List,
     summary: Dict[str, Dict[str, np.ndarray]],
     *,
@@ -1271,48 +2354,117 @@ def _plot_errorbar_layout(
     log_y: bool,
     methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
+    line_alpha: float = 0.55,
+    annotate_perm_switch_k: Optional[int] = None,
 ) -> "plt.Figure":
-    """Top: all methods overlaid; bottom: one error-bar panel per method (2x2 for 4)."""
+    """1×2: error (mean ± std) left, runtime right when available."""
     import matplotlib.pyplot as plt
-    from matplotlib.gridspec import GridSpec
 
-    n = len(methods)
-    ncol = 2 if n <= 4 else min(3, n)
-    nrow = int(np.ceil(n / ncol))
-    fig = plt.figure(figsize=(10, 4.5 + 3.0 * nrow), constrained_layout=True)
-    gs = GridSpec(1 + nrow, ncol, figure=fig, height_ratios=[1.4] + [1] * nrow)
-
-    ax_all = fig.add_subplot(gs[0, :])
-    _plot_errorbar(
-        ax_all, np.asarray(sweep_values, dtype=float), summary,
-        log_y=log_y, log_x=log_x, methods=methods, palette=palette,
-        show_legend=True,
-    )
-    ax_all.set_xlabel("")
-    ax_all.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-    ax_all.set_title("All methods", fontsize=10, fontweight="bold")
-    plt.setp(ax_all.get_xticklabels(), visible=False)
-
-    for idx, m in enumerate(methods):
-        r = 1 + idx // ncol
-        c = idx % ncol
-        ax = fig.add_subplot(gs[r, c], sharex=ax_all)
-        _plot_errorbar(
-            ax, np.asarray(sweep_values, dtype=float), summary,
-            log_y=log_y, log_x=log_x, methods=methods, palette=palette,
-            single_method=m, show_legend=False,
-            title=m,
+    has_time = _has_timing(summary, methods)
+    x = np.asarray(sweep_values, dtype=float)
+    if has_time:
+        fig, (ax_err, ax_time) = plt.subplots(
+            1, 2, figsize=(14, 5.5),
+            constrained_layout=True,
         )
-        if r < nrow:
-            plt.setp(ax.get_xticklabels(), visible=False)
-        else:
-            ax.set_xlabel(xlabel)
-        if c == 0:
-            ax.set_ylabel("Total error")
-        else:
-            ax.tick_params(labelleft=False)
+    else:
+        fig, ax_err = plt.subplots(figsize=(10, 5.8), constrained_layout=True)
+        ax_time = None
+
+    _plot_errorbar(
+        ax_err, x, summary,
+        log_y=log_y, log_x=log_x, methods=methods, palette=palette,
+        show_legend=True, line_alpha=line_alpha,
+        title="Total error (mean ± std over trials)",
+    )
+    ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
+    ax_err.set_xlabel(xlabel)
+    if ax_time is not None:
+        _plot_time(
+            ax_time, x, summary, methods=methods, palette=palette,
+            log_x=log_x, style="errorbar", line_alpha=line_alpha,
+        )
+        ax_time.set_xlabel(xlabel)
+        ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
 
     fig.suptitle(title, fontsize=12, fontweight="bold")
+    if annotate_perm_switch_k is not None:
+        axes = (ax_err, ax_time) if ax_time is not None else (ax_err,)
+        annotate_perm_switch(
+            fig, axes, sweep_values,
+            brute_max_K=annotate_perm_switch_k, categorical=False,
+        )
+    return fig
+
+
+def _plot_box_time_layout(
+    sweep_values: List,
+    summary: Dict[str, Dict[str, np.ndarray]],
+    *,
+    xlabel: str,
+    title: str,
+    log_x: bool,
+    log_y: bool,
+    methods: Tuple[str, ...],
+    palette: Optional[Dict[str, str]] = None,
+    annotate_perm_switch_k: Optional[int] = None,
+) -> "plt.Figure":
+    """2×1 stacked boxplots: error on top, runtime below when available."""
+    import matplotlib.pyplot as plt
+
+    has_time = _has_timing(summary, methods)
+    x = np.asarray(sweep_values, dtype=float)
+    populated = _populated_sweep_indices(summary, methods, len(x))
+    n_pop = len(populated)
+    panel_w = max(7.0, min(11.0, 0.55 * max(n_pop, 1) + 4.0))
+
+    if has_time:
+        fig, (ax_err, ax_time) = plt.subplots(
+            2, 1, figsize=(panel_w, 9.0),
+            constrained_layout=True, sharex=True,
+        )
+    else:
+        fig, ax_err = plt.subplots(figsize=(panel_w, 5.2), constrained_layout=True)
+        ax_time = None
+
+    _plot_box(
+        ax_err, x, summary, log_y=log_y, log_x=log_x,
+        methods=methods, palette=palette,
+    )
+    if log_y:
+        ax_err.set_yscale("log")
+    ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
+    ax_err.set_title(
+        "Error (whiskers = 10–90%; markers = outliers only)",
+        fontsize=10, fontweight="bold",
+    )
+    ax_err.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
+
+    if ax_time is not None:
+        time_view = _timing_summary_view(summary, methods)
+        _plot_box(
+            ax_time, x, time_view, log_y=True, log_x=log_x,
+            methods=methods, palette=palette,
+        )
+        ax_time.set_yscale("log")
+        ax_time.set_ylabel("Fit time (s)")
+        ax_time.set_xlabel(xlabel)
+        ax_time.set_title(
+            "Runtime (whiskers = 10–90%; markers = outliers only)",
+            fontsize=10, fontweight="bold",
+        )
+        ax_time.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
+    else:
+        ax_err.set_xlabel(xlabel)
+
+    fig.suptitle(f"{title} — boxplots", fontsize=12, fontweight="bold")
+    if annotate_perm_switch_k is not None and populated:
+        plotted = x[populated]
+        axes = (ax_err, ax_time) if ax_time is not None else (ax_err,)
+        annotate_perm_switch(
+            fig, axes, plotted,
+            brute_max_K=annotate_perm_switch_k, categorical=True,
+        )
     return fig
 
 
@@ -1329,20 +2481,33 @@ def plot_sweep(
     style: str = "errorbar",
     methods: Optional[Tuple[str, ...]] = None,
     palette: Optional[Dict[str, str]] = None,
+    line_alpha: float = 0.55,
+    also_box: bool = True,
+    annotate_perm_switch: bool = False,
+    perm_brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K,
 ) -> None:
     """
-    Per-method visualisation of an error sweep.
+    Sweep visualisation: error and runtime side-by-side (1×2).
 
-    ``style`` selects the layout:
-      - ``"errorbar"`` (default): top panel all methods (mean +/- std); bottom
-        row(s) with one error-bar panel per method (2x2 when there are four).
-      - ``"band"``: median line + a single 10-90 percentile band.
-      - ``"box"``: box plots per method, jittered around each sweep x value.
-      - ``"both"``: band and box side-by-side.
+    ``style`` selects the **primary** figure written to ``save_path``:
+      - ``"errorbar"`` (default): mean ± std lines (alpha ``line_alpha``) for
+        error (left) and time (right).  No per-method subplot grid.
+      - ``"band"``: median + 10–90% band (and time when available).
+      - ``"box"``: clustered boxplots for error (left) and time (right).
+      - ``"both"``: band | box side-by-side on top, time strip below.
 
-    On a log y-axis, lower band edges are clipped to a tiny positive epsilon
-    so the shaded region renders cleanly instead of "falling off the bottom"
-    when ``mean - std`` (or a low quantile) crosses zero.
+    When ``also_box=True`` and ``save_path`` is set, a companion
+    ``*_box.png`` is always written with the 2×1 stacked boxplot layout
+    (error on top, runtime below; unless the primary style is already
+    ``"box"``, in which case only one file is saved).  Box markers show
+    outliers outside the 10–90% whiskers only.
+
+    If ``annotate_perm_switch`` is True, draw a vertical cutoff and footnote
+    for the default brute→QAP cross-channel alignment switch at
+    ``perm_brute_max_K`` (used by the states sweep).
+
+    Std / whiskers need ``n_trials>1`` to be meaningful; with one trial the
+    mean markers still plot and error-bar caps have zero height.
     """
     import matplotlib.pyplot as plt
 
@@ -1354,29 +2519,48 @@ def plot_sweep(
         methods = tuple(summary.keys())
 
     x = np.asarray(sweep_values, dtype=float)
+    perm_k = perm_brute_max_K if annotate_perm_switch else None
 
     if palette is None and methods is not None:
         if any(m.startswith("Hard λ=") for m in methods):
             palette = build_spread_lambda_palette(methods)
 
-    show_time = _has_timing(summary, methods) and style != "errorbar"
+    has_time = _has_timing(summary, methods)
+
+    def _save(fig, path: Optional[str]) -> None:
+        if path:
+            fig.savefig(path, dpi=150, bbox_inches="tight")
+            print(f"  Saved {path}")
+        if show:
+            plt.show()
+        plt.close(fig)
 
     if style == "errorbar":
-        fig = _plot_errorbar_layout(
+        fig = _plot_error_time_layout(
+            sweep_values, summary,
+            xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
+            methods=methods, palette=palette, line_alpha=line_alpha,
+            annotate_perm_switch_k=perm_k,
+        )
+        _save(fig, save_path)
+    elif style == "box":
+        fig = _plot_box_time_layout(
             sweep_values, summary,
             xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
             methods=methods, palette=palette,
+            annotate_perm_switch_k=perm_k,
         )
+        _save(fig, save_path)
     elif style == "both":
-        if show_time:
-            fig = plt.figure(figsize=(15, 9))
+        if has_time:
+            fig = plt.figure(figsize=(15, 9.2))
             gs = fig.add_gridspec(2, 2, height_ratios=[2, 1], hspace=0.38, wspace=0.25)
             ax_band = fig.add_subplot(gs[0, 0])
             ax_box = fig.add_subplot(gs[0, 1], sharey=ax_band)
             ax_time = fig.add_subplot(gs[1, :])
             axes = (ax_band, ax_box)
         else:
-            fig, axes = plt.subplots(1, 2, figsize=(15, 5.5), sharey=True)
+            fig, axes = plt.subplots(1, 2, figsize=(15, 5.8), sharey=True)
             ax_band, ax_box = axes
             ax_time = None
         _plot_band(ax_band, x, summary, log_y=log_y, methods=methods, palette=palette)
@@ -1393,53 +2577,81 @@ def plot_sweep(
                 ax.set_yscale("log")
             ax.grid(True, alpha=0.3, which="both")
             ax.legend(framealpha=0.9, fontsize=8, ncol=2)
-        ax_band.set_xlabel("" if show_time else xlabel)
-        ax_box.set_xlabel("" if show_time else xlabel)
+        ax_band.set_xlabel("" if ax_time is not None else xlabel)
+        ax_box.set_xlabel("" if ax_time is not None else xlabel)
         ax_band.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-        if show_time and ax_time is not None:
-            _plot_time(ax_time, x, summary, methods=methods,
-                       palette=palette, log_x=log_x)
+        if ax_time is not None:
+            _plot_time(
+                ax_time, x, summary, methods=methods,
+                palette=palette, log_x=log_x, style="errorbar",
+                line_alpha=line_alpha,
+            )
             ax_time.set_xlabel(xlabel)
             ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
         fig.suptitle(title, fontsize=12, fontweight="bold")
-    else:
-        if show_time:
-            fig = plt.figure(figsize=(10, 8))
+        if perm_k is not None:
+            annotate_perm_switch(
+                fig, (ax_band, ax_time) if ax_time is not None else (ax_band,),
+                sweep_values, brute_max_K=perm_k, categorical=False,
+                with_footnote=True,
+            )
+            # Box panel uses categorical x — vline only (footnote already set).
+            populated = _populated_sweep_indices(summary, methods, len(x))
+            if populated:
+                annotate_perm_switch(
+                    fig, (ax_box,), x[populated],
+                    brute_max_K=perm_k, categorical=True,
+                    with_footnote=False,
+                )
+        plt.tight_layout()
+        _save(fig, save_path)
+    else:  # band
+        if has_time:
+            fig = plt.figure(figsize=(10, 8.4))
             gs = fig.add_gridspec(2, 1, height_ratios=[2, 1], hspace=0.28)
             ax = fig.add_subplot(gs[0])
             ax_time = fig.add_subplot(gs[1], sharex=ax)
         else:
-            fig, ax = plt.subplots(figsize=(10, 6))
+            fig, ax = plt.subplots(figsize=(10, 6.2))
             ax_time = None
-        if style == "band":
-            _plot_band(ax, x, summary, log_y=log_y, methods=methods, palette=palette)
-        else:
-            _plot_box(ax, x, summary, log_y=log_y, log_x=log_x,
-                      methods=methods, palette=palette)
+        _plot_band(ax, x, summary, log_y=log_y, methods=methods, palette=palette)
         if log_x:
             ax.set_xscale("log")
         if log_y:
             ax.set_yscale("log")
-        ax.set_xlabel("" if show_time else xlabel)
+        ax.set_xlabel("" if ax_time is not None else xlabel)
         ax.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
         ax.set_title(title, fontsize=11, fontweight="bold")
         ax.legend(framealpha=0.9, fontsize=8, ncol=2)
         ax.grid(True, alpha=0.3, which="both")
-        if show_time and ax_time is not None:
-            _plot_time(ax_time, x, summary, methods=methods,
-                       palette=palette, log_x=log_x)
+        if ax_time is not None:
+            _plot_time(
+                ax_time, x, summary, methods=methods,
+                palette=palette, log_x=log_x, style="errorbar",
+                line_alpha=line_alpha,
+            )
             ax_time.set_xlabel(xlabel)
             ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
             plt.setp(ax.get_xticklabels(), visible=False)
-
-    if style != "errorbar":
+        if perm_k is not None:
+            axes = (ax, ax_time) if ax_time is not None else (ax,)
+            annotate_perm_switch(
+                fig, axes, sweep_values,
+                brute_max_K=perm_k, categorical=False,
+            )
         plt.tight_layout()
-    if save_path:
-        fig.savefig(save_path, dpi=150, bbox_inches="tight")
-        print(f"  Saved {save_path}")
-    if show:
-        plt.show()
-    plt.close(fig)
+        _save(fig, save_path)
+
+    # Companion boxplot figure (error + time), unless primary was already box.
+    if also_box and style != "box" and save_path:
+        box_path = _box_save_path(save_path)
+        fig_b = _plot_box_time_layout(
+            sweep_values, summary,
+            xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
+            methods=methods, palette=palette,
+            annotate_perm_switch_k=perm_k,
+        )
+        _save(fig_b, box_path)
 
 
 # ---------------------------------------------------------------------------
@@ -1490,7 +2702,7 @@ def run_structured_alpha_lambda_grid(
     mean_err / std_err : (n_lambda, n_alpha) — row = λ_T, column = α
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "hungarian"
+        perm_method = "brute" if K <= 6 else "qap"
 
     n_a = len(alpha_values)
     n_l = len(lambda_values)

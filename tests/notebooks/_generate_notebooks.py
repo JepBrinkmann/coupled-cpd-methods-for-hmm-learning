@@ -24,6 +24,19 @@ def code(source: str):
 
 
 SETUP = '''
+from pathlib import Path
+import runpy
+for _p in [Path.cwd().resolve(), *Path.cwd().resolve().parents]:
+    _boot = _p / "tests" / "_bootstrap.py"
+    if _boot.is_file():
+        runpy.run_path(str(_boot))
+        break
+else:
+    raise RuntimeError(
+        "Thesis repo root not found (need hmm_lib/ and tests/). "
+        "cd to the repo or: pip install -e ."
+    )
+
 from tests.notebooks.nb_util import bootstrap, OUTPUT_DEMOS, OUTPUT_SWEEPS, OUTPUT_ANALYSIS
 bootstrap()
 
@@ -114,7 +127,7 @@ The process is stationary with \(\pi=T\pi\), \(\mathbf{1}^\top\pi=1\).
 """),
     code(r"""
 from hmm_lib import HMM
-from hmm_lib.utils.plotting import plot_hmm, plot_emission_overlap
+from hmm_lib.utils.plot.figures import plot_hmm, plot_emission_overlap
 
 rng = np.random.default_rng(0)
 hmm = HMM.random(K=4, D=20, N=3, epsilon=0.15, emission_spread=2.0, rng=rng)
@@ -175,8 +188,8 @@ sample. As $m\to\infty$, $\widehat{P}\to P$.
 """),
     code(r"""
 from hmm_lib import sample_hmm, JPTBuilder
-from hmm_lib.utils.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
-from hmm_lib.utils.plotting import plot_jpt_unfold_comparison
+from hmm_lib.utils.jpt.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
+from hmm_lib.utils.plot.figures import plot_jpt_unfold_comparison
 
 data = sample_hmm(hmm, m=50_000, rng=rng)
 jpts_emp = JPTBuilder.empirical_set(data, D=hmm.D).arrays()
@@ -228,9 +241,9 @@ from hmm_lib.solvers import (
     PINV_BCD_CPD, Structured_BCD_CPD, BaumWelch,
 )
 from hmm_lib.utils.metrics import hmm_error
-from hmm_lib.utils.permutation import align_fit_result
-from hmm_lib.utils.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
-from hmm_lib.utils.plotting import (
+from hmm_lib.utils.matching.permutation import align_fit_result
+from hmm_lib.utils.jpt.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
+from hmm_lib.utils.plot.figures import (
     plot_hmm, plot_benchmark_summary, plot_convergence_multi,
 )
 """),
@@ -328,7 +341,7 @@ Compare **Uncoupled**, **Coupled** (soft α-blend), **Coupled_ALS_NNLS**, and
 from hmm_lib import HMM, sample_hmm, JPTBuilder
 from hmm_lib.solvers import UncoupledCPD, CoupledCPD, Coupled_ALS_NNLS_CPD, Structured_BCD_CPD
 from hmm_lib.utils.metrics import hmm_error
-from hmm_lib.utils.permutation import align_fit_result
+from hmm_lib.utils.matching.permutation import align_fit_result
 """),
     code(r"""
 def run_regime(emission_spread, *, K=4, D=25, N=4, m=60_000, seed=7, max_iter=250):
@@ -452,8 +465,11 @@ write(SWEEPS / "nb_emission_spread.ipynb", [
     md(r"""
 # Sweep: emission spread
 
-Interactive mini-version of `sweep_emission_spread.py`. For the full multi-seed
-CLI sweep::
+Prefer the overnight JSON log if present (`tests/output/sweeps/sweep_emission_spread.json`);
+only run a mini sweep when that file is missing. Plots are always drawn from data
+(not from a saved PNG), so plotting-code updates show up immediately.
+
+Full multi-seed CLI::
 
 ```bash
 python -m tests.sweeps.sweep_emission_spread --runs 20 --m 250000
@@ -461,31 +477,41 @@ python -m tests.sweeps.sweep_emission_spread --include-bw --runs 5 --m 50000
 ```
 """),
     code(SETUP + r"""
-from tests.common.sweep_common import run_sweep, plot_sweep, print_sweep_table, configure_matplotlib
+from tests.notebooks.nb_util import load_or_run_sweep, plot_loaded_or_run, OUTPUT_SWEEPS
+from tests.common.sweep_common import run_sweep, configure_matplotlib
 configure_matplotlib()
 """),
     code(r"""
-spread_values = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5]
-base_config = dict(
-    K=4, D=20, N=3, m=40_000,
-    epsilon=0.1, emission_spread=spread_values[0],
-    max_iter=200, tol=1e-12,
+FORCE_RERUN = False  # set True to ignore existing JSON and refit
+JSON_PATH = OUTPUT_SWEEPS / "sweep_emission_spread.json"
+
+def run_mini_spread():
+    spread_values = [0.8, 1.0, 1.2, 1.5, 2.0, 2.5]
+    base_config = dict(
+        K=4, D=20, N=3, m=40_000,
+        epsilon=0.1, emission_spread=spread_values[0],
+        max_iter=200, tol=1e-12,
+    )
+    return run_sweep(
+        sweep_name="spread",
+        sweep_values=spread_values,
+        n_trials=2,
+        base_config=base_config,
+        override_param="emission_spread",
+        include_bw=False,  # set True to add BW_multistream (slow)
+        results_path=str(JSON_PATH),
+    )
+
+values, summary, payload, source = load_or_run_sweep(
+    JSON_PATH, run_mini_spread, force_rerun=FORCE_RERUN,
 )
-values, summary = run_sweep(
-    sweep_name="spread",
-    sweep_values=spread_values,
-    n_trials=2,
-    base_config=base_config,
-    override_param="emission_spread",
-    include_bw=False,  # set True to add BW_multistream (slow)
-)
-print_sweep_table("spread", values, summary)
-plot_sweep(
-    values, summary,
+plot_loaded_or_run(
+    values, summary, payload,
     xlabel="emission_spread (larger ⇒ more peaked emissions)",
-    title="Total HMM error vs emission spread (mini sweep)",
+    title="Total HMM error vs emission spread",
     log_y=True, show=True,
 )
+print(f"source={source}")
 """),
 ], "Sweep emission spread")
 
@@ -497,37 +523,50 @@ write(SWEEPS / "nb_samples.ipynb", [
     md(r"""
 # Sweep: sample size \(m\)
 
-How reconstruction error falls as the HMM sequence length grows. Full CLI::
+Prefer `tests/output/sweeps/sweep_samples.json` when available; otherwise run a
+mini sweep. Always plot from loaded/run data (not from a PNG).
+
+Full CLI::
 
 ```bash
 python -m tests.sweeps.sweep_samples --m-min 1000 --m-max 1000000 --num-points 10 --runs 20
 ```
 """),
     code(SETUP + r"""
-from tests.common.sweep_common import run_sweep, plot_sweep, print_sweep_table, configure_matplotlib
+from tests.notebooks.nb_util import load_or_run_sweep, plot_loaded_or_run, OUTPUT_SWEEPS
+from tests.common.sweep_common import run_sweep, configure_matplotlib
 configure_matplotlib()
 """),
     code(r"""
-m_values = [2_000, 5_000, 15_000, 40_000, 100_000]
-base_config = dict(
-    K=4, D=20, N=3, m=m_values[0],
-    epsilon=0.1, emission_spread=2.0,
-    max_iter=200, tol=1e-12,
+FORCE_RERUN = False  # set True to ignore existing JSON and refit
+JSON_PATH = OUTPUT_SWEEPS / "sweep_samples.json"
+
+def run_mini_samples():
+    m_values = [2_000, 5_000, 15_000, 40_000, 100_000]
+    base_config = dict(
+        K=4, D=20, N=3, m=m_values[0],
+        epsilon=0.1, emission_spread=2.0,
+        max_iter=200, tol=1e-12,
+    )
+    return run_sweep(
+        sweep_name="m",
+        sweep_values=m_values,
+        n_trials=2,
+        base_config=base_config,
+        override_param="m",
+        results_path=str(JSON_PATH),
+    )
+
+values, summary, payload, source = load_or_run_sweep(
+    JSON_PATH, run_mini_samples, force_rerun=FORCE_RERUN,
 )
-values, summary = run_sweep(
-    sweep_name="m",
-    sweep_values=m_values,
-    n_trials=2,
-    base_config=base_config,
-    override_param="m",
-)
-print_sweep_table("m", values, summary)
-plot_sweep(
-    values, summary,
+plot_loaded_or_run(
+    values, summary, payload,
     xlabel="Number of samples  m",
-    title="Total HMM error vs m (mini sweep)",
+    title="Total HMM error vs m",
     log_x=True, log_y=True, show=True,
 )
+print(f"source={source}")
 """),
 ], "Sweep samples m")
 
@@ -552,7 +591,7 @@ It fits raw sequences (not JPTs). After EM we report \(\pi=\mathrm{stationary}(T
 from hmm_lib import HMM, sample_hmm, JPTBuilder
 from hmm_lib.solvers import CoupledCPD, BaumWelch
 from hmm_lib.utils.metrics import hmm_error
-from hmm_lib.utils.permutation import align_fit_result
+from hmm_lib.utils.matching.permutation import align_fit_result
 from hmm_lib.core.hmm import _stationary
 """),
     code(r"""
@@ -621,7 +660,7 @@ python -m tests.analysis.jpt_vs_samples
 """),
     code(SETUP + r"""
 from hmm_lib import HMM, sample_hmm, JPTBuilder
-from hmm_lib.utils.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
+from hmm_lib.utils.jpt.hmm_jpt import reconstruct_jpt_from_OTpi, normalized_jpt_mismatch
 """),
     code(r"""
 K, D, N = 4, 20, 3
@@ -649,35 +688,59 @@ plt.show()
 
 
 # ---------------------------------------------------------------------------
-# Summary gallery (no heavy compute)
+# Summary gallery — sweeps from JSON; demos/analysis PNG fallback
 # ---------------------------------------------------------------------------
 write(NB / "99_results_summary.ipynb", [
     md(r"""
-# Results gallery (summary)
+# Results summary
 
-This notebook **does not re-run** experiments. It embeds figures already written
-under `tests/output/` by the demo, sweeps, analysis scripts, and the runnable
-notebooks.
+**Sweeps** are plotted from JSON logs under `tests/output/sweeps/` (never from
+stale PNGs). If a log is missing, that section notes how to produce it — this
+notebook does not launch overnight sweeps.
 
-Re-generate sources as needed::
+**Demos / analysis** do not yet write JSON checkpoints, so those cells still
+embed saved PNGs when present.
+
+Produce missing sweep logs::
 
 ```bash
-python tests/demos/test_pipeline.py --save --m-baum-welch 50000
+python -m tests.sweeps.sweep_noise --num-points 20 --runs 20 --m 250000
 python -m tests.sweeps.sweep_emission_spread --runs 10
 python -m tests.sweeps.sweep_samples --runs 10
-python -m tests.analysis.jpt_vs_samples
+# or replot only:  python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
 ```
-
-Then re-run the cells below.
 """),
     code(r"""
 from tests.notebooks.nb_util import (
-    bootstrap, show_images, OUTPUT_DEMOS, OUTPUT_SWEEPS, OUTPUT_ANALYSIS, list_output_figures,
+    bootstrap, plot_sweep_json, KNOWN_SWEEP_JSON, list_sweep_jsons,
+    show_images, OUTPUT_DEMOS, OUTPUT_SWEEPS, OUTPUT_ANALYSIS, list_output_figures,
 )
 bootstrap()
+from tests.common.sweep_common import configure_matplotlib
+configure_matplotlib()
 from IPython.display import Markdown, display
+%matplotlib inline
 """),
-    md("## Demo pipeline figures"),
+    md("## Sweeps (from JSON)"),
+    code(r"""
+available = {p.name for p in list_sweep_jsons()}
+display(Markdown(
+    f"**{len(available)}** sweep JSON file(s) on disk: "
+    + (", ".join(f"`{n}`" for n in sorted(available)) if available else "*none*")
+))
+
+for name in KNOWN_SWEEP_JSON:
+    path = OUTPUT_SWEEPS / name
+    if path.is_file():
+        plot_sweep_json(path, show=True, table=False, save=False)
+    else:
+        mod = name.replace(".json", "").replace("sweep_", "tests.sweeps.sweep_")
+        display(Markdown(
+            f"*Missing data:* `{path.name}` — run "
+            f"`python -m {mod}` (or wait for overnight), then re-run this cell.*"
+        ))
+"""),
+    md("## Demo pipeline figures (PNG fallback)"),
     code(r"""
 demo_figs = [
     OUTPUT_DEMOS / "01_true_hmm.png",
@@ -689,23 +752,7 @@ demo_figs = [
 ]
 show_images(demo_figs)
 """),
-    md("## Sweep figures"),
-    code(r"""
-sweep_figs = [
-    OUTPUT_SWEEPS / "sweep_emission_spread.png",
-    OUTPUT_SWEEPS / "sweep_samples.png",
-    OUTPUT_SWEEPS / "sweep_samples_errorbar_table.png",
-    OUTPUT_SWEEPS / "sweep_spread_lambda.png",
-    OUTPUT_SWEEPS / "sweep_hard_variants.png",
-    OUTPUT_SWEEPS / "sweep_epsilon.png",
-    OUTPUT_SWEEPS / "sweep_states.png",
-    OUTPUT_SWEEPS / "sweep_emissions.png",
-    OUTPUT_SWEEPS / "sweep_channels.png",
-    OUTPUT_SWEEPS / "sweep_lambda_T.png",
-]
-show_images(sweep_figs)
-"""),
-    md("## Analysis figures"),
+    md("## Analysis figures (PNG fallback)"),
     code(r"""
 analysis_figs = [
     OUTPUT_ANALYSIS / "jpt_vs_samples.png",
@@ -716,13 +763,19 @@ show_images(analysis_figs)
 """),
     md("## Everything currently on disk"),
     code(r"""
-all_figs = list_output_figures("demos", "sweeps", "analysis")
-display(Markdown(f"**{len(all_figs)}** figure files under `tests/output/`."))
-for p in all_figs:
-    display(Markdown(f"- `{p.relative_to(p.parents[2])}`"))
-"""),
-], "Results summary gallery")
+from tests.notebooks.nb_util import REPO_ROOT
 
+all_json = list_sweep_jsons()
+all_figs = list_output_figures("demos", "sweeps", "analysis")
+display(Markdown(
+    f"**{len(all_json)}** sweep JSON + **{len(all_figs)}** figure files under `tests/output/`."
+))
+for p in all_json:
+    display(Markdown(f"- `{p.relative_to(REPO_ROOT)}` *(json)*"))
+for p in all_figs:
+    display(Markdown(f"- `{p.relative_to(REPO_ROOT)}`"))
+"""),
+], "Results summary")
 
 # ---------------------------------------------------------------------------
 # notebooks README
@@ -742,10 +795,17 @@ large multi-seed paper figures.
 | `02_bcd_variants.ipynb` | `tests/notebooks/` | PINV / NNLS / Mirror / Structured |
 | `03_baum_welch_multistream.ipynb` | `tests/notebooks/` | BW vs CPD |
 | `demo_pipeline.ipynb` | `tests/demos/` | Interactive end-to-end demo |
-| `nb_emission_spread.ipynb` | `tests/sweeps/` | Mini spread sweep |
-| `nb_samples.ipynb` | `tests/sweeps/` | Mini sample-size (m) sweep |
+| `nb_emission_spread.ipynb` | `tests/sweeps/` | Spread sweep (JSON if present, else mini run) |
+| `nb_samples.ipynb` | `tests/sweeps/` | Samples sweep (JSON if present, else mini run) |
 | `nb_jpt_vs_samples.ipynb` | `tests/analysis/` | Empirical JPT floor |
-| `99_results_summary.ipynb` | `tests/notebooks/` | Gallery of saved PNGs (no recompute) |
+| `99_results_summary.ipynb` | `tests/notebooks/` | Plot sweeps from JSON; PNG fallback for demos |
+
+## Data-first plotting
+
+Sweep notebooks and `99_results_summary.ipynb` load `tests/output/sweeps/sweep_*.json`
+when available and **plot from that data** (not from saved PNGs). Set
+`FORCE_RERUN = True` in a sweep notebook to ignore the log and refit. If the
+JSON is missing, mini notebooks run a small sweep and checkpoint it.
 
 ## Run
 
