@@ -67,6 +67,23 @@ CP_METHODS: Tuple[str, ...] = (
     "Uncoupled", "Coupled", "Coupled_ALS_NNLS", "PINV_BCD", "Structured_BCD",
 )
 
+# Strong mild/sweep performers (drop PINV_BCD / BW). Override via env
+# THESIS_CP_METHODS=Uncoupled,Coupled,Coupled_ALS_NNLS,Structured_BCD
+PROMISING_CP_METHODS: Tuple[str, ...] = (
+    "Uncoupled", "Coupled", "Coupled_ALS_NNLS", "Structured_BCD",
+)
+
+
+def active_cp_methods() -> Tuple[str, ...]:
+    """CP method panel for sweeps (env ``THESIS_CP_METHODS`` or default)."""
+    import os
+    raw = os.environ.get("THESIS_CP_METHODS", "").strip()
+    if not raw:
+        return CP_METHODS
+    if raw.lower() in {"promising", "promising_cp"}:
+        return PROMISING_CP_METHODS
+    return tuple(m.strip() for m in raw.split(",") if m.strip())
+
 # Optional classical baseline (multistream shared-T EM).
 BW_METHOD = "BW_multistream"
 
@@ -138,7 +155,7 @@ def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
 
 def cp_method_palette(include_bw: bool = False) -> Dict[str, str]:
     """Colour map for the standard CP comparison methods (+ optional BW)."""
-    methods = with_optional_bw(CP_METHODS, include_bw)
+    methods = with_optional_bw(active_cp_methods(), include_bw)
     return method_palette(methods)
 
 
@@ -430,49 +447,52 @@ def fit_cp_methods(
     rng_h = _rng("PINV_BCD")
     rng_s = _rng("Structured_BCD")
 
-    r_u = UncoupledCPD(
-        K=K, max_iter=max_iter, tol=tol,
-        perm_method=perm_method, rng=rng_u,
-        store_jpt_recon_history=False,
-    ).fit(jpts)
-    r_c = CoupledCPD(
-        K=K, max_iter=max_iter, tol=tol,
-        perm_method=perm_method, rng=rng_c,
-        store_jpt_recon_history=False,
-    ).fit(jpts)
+    wanted = set(active_cp_methods())
+    out = {}
+
+    if "Uncoupled" in wanted:
+        out["Uncoupled"] = UncoupledCPD(
+            K=K, max_iter=max_iter, tol=tol,
+            perm_method=perm_method, rng=rng_u,
+            store_jpt_recon_history=False,
+        ).fit(jpts)
+    if "Coupled" in wanted:
+        out["Coupled"] = CoupledCPD(
+            K=K, max_iter=max_iter, tol=tol,
+            perm_method=perm_method, rng=rng_c,
+            store_jpt_recon_history=False,
+        ).fit(jpts)
     hard_kw = dict(
         K=K, max_iter=max_iter, tol=tol,
         init=hard_init, init_epsilon=hard_init_epsilon,
         store_jpt_recon_history=False,
     )
-    r_a = Coupled_ALS_NNLS_CPD(
-        K=K, max_iter=max_iter, tol=tol,
-        rng=rng_a, alpha=structured_alpha,
-        warm_start=r_c if hard_warm_start else None,
-        lambda_T=hard_lambda_T,
-        store_jpt_recon_history=False,
-    ).fit(jpts)
-    r_h = PINV_BCD_CPD(
-        rng=rng_h, **hard_kw,
-        warm_start=r_c if hard_warm_start else None,
-        lambda_T=hard_lambda_T,
-        perm_method=perm_method,
-        align_signal=align_signal,
-    ).fit(jpts)
-    r_s = Structured_BCD_CPD(
-        rng=rng_s, **hard_kw,
-        warm_start=r_c if hard_warm_start else None,
-        lambda_T=0.0, alpha=structured_alpha,
-        perm_method=perm_method,
-        align_signal=align_signal,
-    ).fit(jpts)
-    return {
-        "Uncoupled": r_u,
-        "Coupled": r_c,
-        "Coupled_ALS_NNLS": r_a,
-        "PINV_BCD": r_h,
-        "Structured_BCD": r_s,
-    }
+    r_c_ws = out.get("Coupled")
+    if "Coupled_ALS_NNLS" in wanted:
+        out["Coupled_ALS_NNLS"] = Coupled_ALS_NNLS_CPD(
+            K=K, max_iter=max_iter, tol=tol,
+            rng=rng_a, alpha=structured_alpha,
+            warm_start=r_c_ws if hard_warm_start else None,
+            lambda_T=hard_lambda_T,
+            store_jpt_recon_history=False,
+        ).fit(jpts)
+    if "PINV_BCD" in wanted:
+        out["PINV_BCD"] = PINV_BCD_CPD(
+            rng=rng_h, **hard_kw,
+            warm_start=r_c_ws if hard_warm_start else None,
+            lambda_T=hard_lambda_T,
+            perm_method=perm_method,
+            align_signal=align_signal,
+        ).fit(jpts)
+    if "Structured_BCD" in wanted:
+        out["Structured_BCD"] = Structured_BCD_CPD(
+            rng=rng_s, **hard_kw,
+            warm_start=r_c_ws if hard_warm_start else None,
+            lambda_T=0.0, alpha=structured_alpha,
+            perm_method=perm_method,
+            align_signal=align_signal,
+        ).fit(jpts)
+    return out
 
 
 def trial_errors(
@@ -528,7 +548,8 @@ def trial_errors(
             problem_seed=ps,
             init_seed=method_init_seed(default_init, init_seeds, name),
         )
-        for name in CP_METHODS
+        for name in active_cp_methods()
+        if name in results
     ]
     return _maybe_bw_trial(
         out, hmm, data,
@@ -1713,7 +1734,7 @@ def run_sweep(
         seeds = list(range(n_trials))
     assert len(seeds) >= n_trials, "Need at least n_trials seeds."
 
-    methods = with_optional_bw(CP_METHODS, include_bw)
+    methods = with_optional_bw(active_cp_methods(), include_bw)
     return _run_sweep_loop(
         sweep_name=sweep_name,
         param_name=param_name or sweep_name,

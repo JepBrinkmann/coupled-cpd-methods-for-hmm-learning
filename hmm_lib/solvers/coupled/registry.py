@@ -1,0 +1,157 @@
+"""Registry: fit × coupling combo factories."""
+
+from __future__ import annotations
+
+from typing import Dict, Optional, Tuple, Type
+
+import numpy as np
+
+from hmm_lib.solvers.coupled.coupling import (
+    CombinedForm2Coupling,
+    ManifoldPGCoupling,
+    SoftProbeCoupling,
+    StackedMirrorCoupling,
+    StackedNNLSCoupling,
+    StackedPinvCoupling,
+)
+from hmm_lib.solvers.coupled.driver import JPTSolver
+from hmm_lib.solvers.coupled.fit import (
+    BCDFit,
+    CPDAlsDelayFit,
+    CPDAlsExtrapFit,
+    CPDAlsFit,
+    CPDCyclicFit,
+    Form2MMFit,
+    HybridFit,
+    JointFit,
+)
+from hmm_lib.solvers.coupled.state import SolverParams
+from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
+
+
+FIT_BLOCKS: Dict[str, Type] = {
+    "cpd_als": CPDAlsFit,
+    "cpd_als_delay": CPDAlsDelayFit,
+    "cpd_als_extrap": CPDAlsExtrapFit,
+    "cpd_cyclic": CPDCyclicFit,
+    "bcd": BCDFit,
+    "form2_mm": Form2MMFit,
+    "hybrid": HybridFit,
+    "joint": JointFit,
+}
+
+# Taxonomy 1–5 first; experimental fits appended (not in mild default panel).
+FIT_BLOCK_ORDER = ["cpd_als", "cpd_als_delay", "bcd", "hybrid", "joint"]
+FIT_BLOCK_EXPERIMENTAL = ["cpd_als_extrap", "cpd_cyclic", "form2_mm"]
+
+COUPLING_BLOCKS: Dict[str, Type] = {
+    "soft_probe": SoftProbeCoupling,
+    "stacked_nnls": StackedNNLSCoupling,
+    "stacked_pinv": StackedPinvCoupling,
+    "stacked_mirror": StackedMirrorCoupling,
+    "manifold_pg": ManifoldPGCoupling,
+    "combined_form2": CombinedForm2Coupling,
+}
+
+COUPLING_BLOCK_ORDER = [
+    "soft_probe",
+    "stacked_nnls",
+    "stacked_pinv",
+    "stacked_mirror",
+    "manifold_pg",
+    "combined_form2",
+]
+
+# Legacy named combos
+NAMED_COMBOS: Dict[str, Tuple[str, str]] = {
+    "coupled": ("cpd_als", "soft_probe"),
+    "coupled_als_nnls": ("cpd_als", "stacked_nnls"),
+    "pinv_bcd": ("bcd", "stacked_pinv"),
+    "nnls_bcd": ("bcd", "stacked_nnls"),
+    "mirror_bcd": ("bcd", "stacked_mirror"),
+    "structured": ("hybrid", "stacked_nnls"),
+}
+
+
+def make_solver(
+    fit: str,
+    coupling: str,
+    *,
+    K: int,
+    alpha: float = DEFAULT_COUPLED_ALPHA,
+    rho: float = 0.85,
+    max_iter: int = 500,
+    tol: float = 1e-15,
+    perm_method: str = "brute",
+    lambda_T: float = 0.0,
+    momentum_beta: float = 0.0,
+    ls_weight: float = 0.6,
+    md_step_T: float = 0.3,
+    md_step_O: float = 0.3,
+    md_inner: int = 3,
+    align_freq: int = 1,
+    lambda_A: float = 1.0,
+    use_nnls_O: bool = False,
+    o_passes: int = 2,
+    simplex_proj: str = "abs",
+    min_col_sum: float = 1e-8,
+    store_jpt_recon_history: bool = True,
+    verbose: bool = False,
+    rng: Optional[np.random.Generator] = None,
+    warm_start=None,
+    init: str = "random",
+    init_epsilon: float = 0.1,
+) -> JPTSolver:
+    if fit not in FIT_BLOCKS:
+        raise ValueError(f"unknown fit block {fit!r}; choose from {sorted(FIT_BLOCKS)}")
+    if coupling not in COUPLING_BLOCKS:
+        raise ValueError(
+            f"unknown coupling block {coupling!r}; choose from {sorted(COUPLING_BLOCKS)}"
+        )
+    params = SolverParams(
+        K=K,
+        alpha=alpha,
+        rho=rho,
+        max_iter=max_iter,
+        tol=tol,
+        perm_method=perm_method,
+        lambda_T=lambda_T,
+        momentum_beta=momentum_beta,
+        ls_weight=ls_weight,
+        md_step_T=md_step_T,
+        md_step_O=md_step_O,
+        md_inner=md_inner,
+        align_freq=align_freq,
+        lambda_A=lambda_A,
+        use_nnls_O=use_nnls_O,
+        o_passes=o_passes,
+        simplex_proj=simplex_proj,
+        min_col_sum=min_col_sum,
+        store_jpt_recon_history=store_jpt_recon_history,
+        verbose=verbose,
+    )
+    return JPTSolver(
+        fit_block=FIT_BLOCKS[fit](),
+        coupling_block=COUPLING_BLOCKS[coupling](),
+        params=params,
+        rng=rng,
+        warm_start=warm_start,
+        init=init,
+        init_epsilon=init_epsilon,
+        desc=f"{fit}+{coupling}",
+    )
+
+
+def make_named_solver(name: str, **kwargs) -> JPTSolver:
+    if name not in NAMED_COMBOS:
+        raise ValueError(f"unknown combo {name!r}; choose from {sorted(NAMED_COMBOS)}")
+    fit, coupling = NAMED_COMBOS[name]
+    # Sensible defaults matching legacy classes
+    if name == "coupled" and "rho" not in kwargs:
+        kwargs.setdefault("rho", 0.85)
+        kwargs.setdefault("max_iter", 2500)
+    if name == "coupled_als_nnls" and "rho" not in kwargs:
+        kwargs.setdefault("rho", 0.0)
+    if name == "mirror_bcd":
+        kwargs.setdefault("init", "identity_perturbed")
+    return make_solver(fit, coupling, **kwargs)

@@ -63,6 +63,7 @@ from tests.analysis.jpt_vs_samples import sample_states
 from tests.common.sweep_common import (
     SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
     CP_METHODS,
+    active_cp_methods,
     add_bw_cli_args,
     add_results_cli_args,
     aggregate_sweep,
@@ -210,7 +211,7 @@ def run_noise_sweep(
     meta: Optional[dict] = None,
     plot: Optional[dict] = None,
 ):
-    methods = with_optional_bw(CP_METHODS, include_bw)
+    methods = with_optional_bw(active_cp_methods(), include_bw)
     values = [float(v) for v in var_ratios]
     bw_runs_eff = n_trials if bw_runs is None else max(0, min(int(bw_runs), n_trials))
     raw, raw_time, n_skipped, problem_seeds = try_resume_raw(

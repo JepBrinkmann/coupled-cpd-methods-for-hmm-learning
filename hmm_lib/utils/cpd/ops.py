@@ -44,6 +44,35 @@ def als_update(
     return rhs @ gram_pinv
 
 
+def proximal_als_update(
+    P_unfold: np.ndarray,
+    V: np.ndarray,
+    W: np.ndarray,
+    X_target: np.ndarray,
+    lam: float,
+) -> np.ndarray:
+    """
+    Ridge / proximal ALS toward a structural target ``X_target``:
+
+        min_X  || P_unfold − X (V ⊙ W)ᵀ ||_F²  +  λ || X − X_target ||_F²
+
+    Closed form::
+
+        X (G + λ I) = P_unfold (V ⊙ W) + λ X_target
+
+    with ``G = (VᵀV) ⊙ (WᵀW)``.  For ``λ → 0`` this recovers ``als_update``;
+    for ``λ → ∞`` it recovers ``X_target``.  This is **not** the convex mix
+    ``α·ALS + (1-α)·target`` used by CoupledCPD.
+    """
+    if lam <= 0.0:
+        return als_update(P_unfold, V, W)
+    KR = khatri_rao(V, W)
+    gram = (V.T @ V) * (W.T @ W)
+    K = gram.shape[0]
+    rhs = P_unfold @ KR + lam * X_target
+    return rhs @ np.linalg.pinv(gram + lam * np.eye(K))
+
+
 def cpd_reconstruct_lambda(
     A: np.ndarray,
     B: np.ndarray,
