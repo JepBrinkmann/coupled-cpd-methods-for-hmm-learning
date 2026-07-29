@@ -130,9 +130,25 @@ def emission_overlap_metric(O: np.ndarray) -> float:
     """
     Mean off-diagonal cosine similarity of emission matrix columns.
 
-        sigma = mean_{k != k'} |cos(O_{:k}, O_{:k'})|
+    Let ``G`` be the ``K×K`` matrix of column cosine similarities
+    (diagonal is always 1). Then
 
-    Returns float in [0, 1]. Used in factor_emission_conditioning.
+    ```
+    score = (sum(G) - K) / (K * (K - 1))
+          = mean_{k ≠ k'} cos(O_{:k}, O_{:k'})
+    ```
+
+    in ``[0, 1]`` for nonnegative emission columns (usual PMFs):
+
+    - ``0`` — mutually orthogonal columns (no overlap)
+    - ``1`` — all columns identical (complete overlap; includes the
+      all-uniform case)
+
+    The denominator is ``K(K-1)`` (number of off-diagonal entries), not
+    ``K``; dividing only by ``K`` would leave the score in ``[0, K-1]``.
+
+    Absolute value is taken for safety if signed columns appear. Used in
+    ``factor_emission_conditioning``.
     """
     K = O.shape[1]
     if K < 2:
@@ -155,13 +171,28 @@ def emission_overlap_matrix(O: np.ndarray) -> np.ndarray:
 
 def overlap_norm_metric(O: np.ndarray) -> float:
     """
-    Normalised ||G - I||_F / sqrt(K*(K-1)) where G is cosine similarity.
-    0 = perfectly orthogonal, 1 = fully overlapping. 
+    Frobenius off-diagonal overlap, scaled to ``[0, 1]``.
+
+    ```
+    score = ||G - I||_F / sqrt(K * (K - 1))
+          = sqrt( sum_{k ≠ k'} G_{kk'}^2 / (K*(K-1)) )
+    ```
+
+    Same endpoints as ``emission_overlap_metric`` (0 = orthogonal, 1 =
+    identical columns), but quadratic in the cosines so large pairwise
+    overlaps are penalised more. Prefer ``emission_overlap_metric`` for a
+    simple average-cosine “difficulty” dial.
     """
     K = O.shape[1]
+    if K < 2:
+        return 0.0
     G = emission_overlap_matrix(O)
     off_diag = G - np.eye(K)
     return float(np.linalg.norm(off_diag.ravel())) / np.sqrt(K * (K - 1))
+
+
+# Alias matching the notebook / tutorial naming.
+emission_overlap_score = emission_overlap_metric
 
 
 def channel_saturation_point(K: int, D: int) -> float:

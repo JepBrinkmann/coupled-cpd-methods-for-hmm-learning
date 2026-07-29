@@ -6,25 +6,27 @@ tests/
   sweeps/          Parameter sweeps + mini notebooks (nb_*.ipynb)
   demos/           End-to-end demo (test_pipeline.py, demo_pipeline.ipynb)
   analysis/        JPT / multi-seed studies + notebooks
-  notebooks/       Math, coupling, BW, BCD topics + results gallery
   output/
     sweeps/        JSON checkpoints + PNGs from sweep scripts
     demos/         PNGs from test_pipeline.py
     analysis/      PNGs from analysis scripts
 ```
 
+Tutorial curriculum (HMM → CPD): [`../notebooks/`](../notebooks/README.md).
+
 ## Jupyter notebooks
 
 Explanations with LaTeX math and **inline** plots. See
-[notebooks/README.md](notebooks/README.md).
+[notebooks/README.md](../notebooks/README.md).
 
 ```bash
-jupyter lab tests/notebooks/00_hmm_jpt_cpd_math.ipynb
+jupyter lab notebooks/00_math_foundations.ipynb
+jupyter lab notebooks/03_solvers.ipynb
 jupyter lab tests/demos/demo_pipeline.ipynb
-jupyter lab tests/notebooks/99_results_summary.ipynb   # plots sweeps from JSON
+jupyter lab notebooks/experiments/results_browser.ipynb
 ```
 
-Sweep notebooks and `99_results_summary.ipynb` prefer `tests/output/sweeps/sweep_*.json`
+Experiment notebooks prefer `tests/output/sweeps/sweep_*.json`
 and **plot from that data** (not from saved PNGs). Mini sweep notebooks only
 refit when the JSON is missing (`FORCE_RERUN = True` to force). Demos/analysis
 still use PNG fallback until they grow JSON logs.
@@ -67,7 +69,7 @@ python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
 Sweeps write per-trial JSON next to the PNG (e.g. `sweep_noise.json`) and
 accept `--resume` / `--replot-from`.
 
-Final figures (via `plot_sweep`): 1×2 **error | runtime** mean±std
+Final figures (via `plot_sweep`): 2×1 **error / runtime** mean±std
 (`sweep_*.png`) and companion **boxplots** (`sweep_*_box.png`, stacked
 2×1 error above runtime; whiskers = 10–90%, markers = outliers only).
 Std / whiskers need `runs>1`. Per-trial GT-aligned fit artifacts go under
@@ -160,7 +162,7 @@ protocol as `tests/sweeps/sweep_noise.py` (regression:
 Walkthrough notebook (HMM data + samples + gallery + recovery)::
 
 ```bash
-jupyter notebook tests/analysis/nb_jpt_samples_and_noise.ipynb
+jupyter notebook notebooks/experiments/jpt_sampling_and_noise.ipynb
 ```
 
 **JPT noise tensors** — true vs empirical JPTs under additive noise
@@ -196,11 +198,15 @@ Direct paths and `python -m ...` both work via `tests/_bootstrap.py`.
 
 ## Overnight batch (~12–18 hours full at m=1e6 / 10 runs; ~half per phase)
 
+**Runbook (start / stop / resume / memory cap):**
+[`tests/overnight.md`](overnight.md) — prefer systemd with `MemoryMax≈7G`
+(half of ~14 GiB) so the desktop stays usable.
+
 ```bash
 bash tests/run_overnight.sh --list
 bash tests/run_overnight.sh --phase 1          # today
 bash tests/run_overnight.sh --phase 2          # tomorrow
-# or detached:
+# or detached (no RAM cap — see overnight.md for systemd):
 nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
 ```
 
@@ -210,9 +216,9 @@ Runs large-run sweep recipes (see `tests/run_overnight.sh`):
 - **phase 2:** samples, channels, hard_variants, spread_lambda,
   spread_lambda_structured, alpha_lambda_structured
 
-Defaults: `RUNS=10`, `M=1000000` (20 grid points). Pick jobs with
-`--only noise,states`. Later bump runs via `RUNS=20 bash … --phase 1`
-(JSON `--resume` appends trials). Optional skips: `SKIP_CHANNELS=1`, …
+Defaults: `RUNS=20`, `M=1000000`, `INCLUDE_BW=1` (20 grid points). Pick jobs with
+`--only noise,states`. Later bump runs via `RUNS=30 bash …` (JSON `--resume`
+appends trials). Optional skips: `SKIP_CHANNELS=1`, …
 
 Browse saved sweeps + fit histories::
 

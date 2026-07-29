@@ -5,14 +5,18 @@ Visualisation utilities for HMMs and solver diagnostics.
 
 Functions
 ---------
-plot_hmm                  Heatmap grid of T, O[n], pi for one HMM
+plot_hmm                  Heatmap grid: π (K×1) | T | O[n] for one HMM
 plot_hmm_comparison       Side-by-side heatmaps of true vs estimated HMM
 plot_convergence          Loss / error vs iteration for one solver
 plot_convergence_multi    Overlaid convergence curves for multiple solvers
 plot_error_bars           Bar chart comparing final errors across methods
 plot_jpt_slice            2-D slice of a JPT tensor (fix middle index b)
-plot_jpt_3d               3-D scatter of non-negligible JPT entries
+plot_tensor_slice_explorer  Interactive 3-way slice browser with marginals
+plot_hmm_sequence_diagram Multichannel HMM generative block diagram
+plot_cpd_rank1_decomposition  Volumetric CPD: factors + P = Σ π_k A⊗B⊗C
+plot_jpt_3d               Public 3-D volumetric view of a cubic JPT
 plot_jpt_noise_gallery    Noise gallery: columns=SNR, rows=PDF|3-D|unfold
+plot_emission_spread_gallery  Spread gallery: columns=spread, rows=PDF|O|overlap
 plot_hmm_data_overview    Multichannel emissions + data + T + state path
 plot_jpt_unfold_comparison  Side-by-side mode-n unfolding of true vs empirical JPT
 plot_jpt_unfold_all_modes All three unfoldings in one figure
@@ -71,8 +75,9 @@ def plot_hmm(
     """
     Plot the full parameter set of an HMM as heatmaps.
 
-    Shows: transition matrix T, initial distribution pi (as bar),
-    and emission matrices O[n] for selected channels.
+    Layout (left → right): stationary $\\pi$ as a $K\\times 1$ heatmap,
+    transition matrix $T$, then emission matrices $O[n]$ for selected
+    channels.
 
     Parameters
     ----------
@@ -81,15 +86,36 @@ def plot_hmm(
     channels : which channels to plot (default: all, max 4)
     """
     channels = channels or list(range(min(hmm.N, 4)))
-    n_cols = 2 + len(channels)   # T + pi + O channels
-    fig_w = figsize[0] if figsize else max(12, 3 * n_cols)
+    n_cols = 2 + len(channels)   # pi + T + O channels
+    fig_w = figsize[0] if figsize else max(12, 2.8 * n_cols + 0.8)
     fig_h = figsize[1] if figsize else 4
 
-    fig, axes = plt.subplots(1, n_cols, figsize=(fig_w, fig_h))
+    # Narrow column for π, square-ish for T / O.
+    width_ratios = [0.55, 1.35] + [1.2] * len(channels)
+    fig, axes = plt.subplots(
+        1, n_cols, figsize=(fig_w, fig_h),
+        gridspec_kw={"width_ratios": width_ratios},
+    )
+    if n_cols == 1:
+        axes = [axes]
     fig.suptitle(title, fontsize=13, fontweight="bold")
 
-    # --- Transition matrix ---
+    # --- Stationary π (K×1 heatmap, left of T) ---
     ax = axes[0]
+    pi_col = np.asarray(hmm.pi, dtype=float).reshape(-1, 1)
+    sns.heatmap(
+        pi_col, ax=ax, cmap=_CMAP_PROB, vmin=0, vmax=1,
+        annot=True, fmt=".2f", linewidths=0.4,
+        cbar=False,
+        xticklabels=[r"$\pi$"],
+        yticklabels=[str(k) for k in range(hmm.K)],
+    )
+    ax.set_title(r"Stationary $\pi$", fontsize=10)
+    ax.set_xlabel("")
+    ax.set_ylabel("State")
+
+    # --- Transition matrix ---
+    ax = axes[1]
     sns.heatmap(
         hmm.T, ax=ax, cmap=_CMAP_PROB, vmin=0, vmax=1,
         annot=hmm.K <= 8, fmt=".2f", linewidths=0.4,
@@ -98,16 +124,6 @@ def plot_hmm(
     ax.set_title("Transition T", fontsize=10)
     ax.set_xlabel("From state")
     ax.set_ylabel("To state")
-
-    # --- Initial distribution ---
-    ax = axes[1]
-    ax.bar(range(hmm.K), hmm.pi, color=_PALETTE[0], alpha=0.85)
-    ax.set_xlim(-0.5, hmm.K - 0.5)
-    ax.set_ylim(0, max(hmm.pi) * 1.25)
-    ax.set_xticks(range(hmm.K))
-    ax.set_xlabel("State")
-    ax.set_title("Initial dist. π", fontsize=10)
-    _clean_axes(ax)
 
     # --- Emission matrices ---
     for i, n in enumerate(channels):
@@ -127,6 +143,8 @@ def plot_hmm(
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     if show:
         plt.show()
+        plt.close(fig)
+        return None  # avoid Jupyter double-display of the returned Figure
     return fig
 
 
@@ -143,7 +161,8 @@ def plot_hmm_comparison(
     """
     Side-by-side heatmaps: true HMM vs estimated, with optional difference panels.
 
-    Shows T, pi, and all (or selected) emission matrices O[n].
+    Shows T, π (1×K heatmap), and all (or selected) emission matrices O[n].
+    Each heatmap is drawn with a thin outer outline.
     """
     N = true_hmm.N
     channels = list(range(N)) if channels is None else channels
@@ -160,20 +179,27 @@ def plot_hmm_comparison(
     for j, lbl in enumerate(col_labels):
         axes[0, j].set_title(lbl, fontsize=11, pad=8)
 
-    def _heatmap(ax, data, vmin, vmax, cmap, label=""):
+    def _heatmap(ax, data, vmin, vmax, cmap, label="", annot=False, fmt=".2f"):
+        arr = np.asarray(data, dtype=float)
         sns.heatmap(
-            data, ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
-            annot=False, cbar_kws={"shrink": 0.7, "label": label},
+            arr, ax=ax, cmap=cmap, vmin=vmin, vmax=vmax,
+            annot=annot, fmt=fmt,
+            cbar_kws={"shrink": 0.7, "label": label},
             linewidths=0,
         )
+        # Seaborn heatmaps use x in [0, ncols], y in [0, nrows] (y-axis inverted).
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        left, right = min(x0, x1), max(x0, x1)
+        low, high = min(y0, y1), max(y0, y1)
+        ax.plot(
+            [left, right, right, left, left],
+            [low, low, high, high, low],
+            color="0.25", linewidth=1.0, clip_on=False, zorder=10,
+        )
 
-    def _pi_bars(ax, pi, color, ylim_top):
-        ax.bar(range(len(pi)), pi, color=color, alpha=0.85)
-        ax.set_xlim(-0.5, len(pi) - 0.5)
-        ax.set_ylim(0, ylim_top)
-        ax.set_xticks(range(len(pi)))
-        ax.set_xlabel("State")
-        _clean_axes(ax)
+    def _pi_row(pi: np.ndarray) -> np.ndarray:
+        return np.asarray(pi, dtype=float).reshape(1, -1)
 
     row = 0
     # --- Transition matrix ---
@@ -190,23 +216,23 @@ def plot_hmm_comparison(
         _heatmap(axes[row, 2], T_diff, -vabs_T, vabs_T, _CMAP_DIFF, "Δ")
         _add_frob_label(axes[row, 2], T_true, T_est)
 
-    # --- Initial distribution ---
+    # --- Initial distribution (flat 1×K heatmaps) ---
     row = 1
     pi_true = true_hmm.pi
     pi_est = estimated.pi
     pi_diff = pi_true - pi_est
-    pi_ylim = max(pi_true.max(), pi_est.max()) * 1.25
+    pi_vmax = max(pi_true.max(), pi_est.max(), 1e-12)
 
     axes[row, 0].set_ylabel("π", fontsize=10, rotation=0, labelpad=12)
-    _pi_bars(axes[row, 0], pi_true, _PALETTE[0], pi_ylim)
-    _pi_bars(axes[row, 1], pi_est, _PALETTE[1], pi_ylim)
+    _heatmap(axes[row, 0], _pi_row(pi_true), 0, pi_vmax, _CMAP_PROB, annot=True)
+    axes[row, 0].set_yticks([])
+    _heatmap(axes[row, 1], _pi_row(pi_est), 0, pi_vmax, _CMAP_PROB, annot=True)
+    axes[row, 1].set_yticks([])
     if show_diff:
         vabs_pi = max(np.abs(pi_diff).max(), 1e-12)
-        sns.heatmap(
-            pi_diff.reshape(1, -1), ax=axes[row, 2], cmap=_CMAP_DIFF,
-            vmin=-vabs_pi, vmax=vabs_pi, annot=True, fmt=".2f",
-            cbar_kws={"shrink": 0.7, "label": "Δ"},
-            linewidths=0,
+        _heatmap(
+            axes[row, 2], _pi_row(pi_diff), -vabs_pi, vabs_pi,
+            _CMAP_DIFF, "Δ", annot=True,
         )
         axes[row, 2].set_yticks([])
         axes[row, 2].set_xlabel("State")
@@ -649,7 +675,10 @@ def plot_jpt_slice(
     figsize: Optional[Tuple] = None,
     show: bool = True,
     save_path: Optional[str] = None,
-) -> plt.Figure:
+    *,
+    fixed_mode: Optional[int] = None,
+    fixed_index: Optional[int] = None,
+) -> Optional[plt.Figure]:
     """
     Plot a 2-D slice P[:, b, :] of a D×D×D JPT.
 
@@ -657,9 +686,19 @@ def plot_jpt_slice(
     ----------
     P : (D, D, D) array
     b : middle index (default: D//2)
+    fixed_mode, fixed_index :
+        Legacy aliases. ``fixed_index`` sets ``b``; ``fixed_mode`` is
+        accepted for old notebooks but only mode 1 (middle index) is plotted.
     """
     D = P.shape[0]
+    if b is None and fixed_index is not None:
+        b = int(fixed_index)
     b = b if b is not None else D // 2
+    if fixed_mode is not None and int(fixed_mode) != 1:
+        raise ValueError(
+            "plot_jpt_slice only supports the middle-index slice P[:, b, :] "
+            f"(fixed_mode=1); got fixed_mode={fixed_mode}"
+        )
 
     fig, ax = plt.subplots(figsize=figsize or (6, 5))
     slice_2d = P[:, b, :]
@@ -675,6 +714,299 @@ def plot_jpt_slice(
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     if show:
         plt.show()
+        plt.close(fig)
+        return None
+    return fig
+
+
+# Mode names for JPT / CPD tensors P[a,b,c] with factors A, B, C.
+_TENSOR_MODE_NAMES = ("a", "b", "c")
+_TENSOR_MODE_DESC = (
+    r"$Y_{t-1}$ (factor $A$)",
+    r"$Y_t$ (factor $B$)",
+    r"$Y_{t+1}$ (factor $C$)",
+)
+
+
+def _tensor_slice_axes(mode: int) -> Tuple[int, int]:
+    """Return the two kept axes (row_axis, col_axis) when slicing ``mode``."""
+    kept = [i for i in range(3) if i != int(mode)]
+    return kept[0], kept[1]
+
+
+def _tensor_mode_marginal(P: np.ndarray, mode: int) -> np.ndarray:
+    """Sum ``P`` over all axes except ``mode`` → 1-D profile for the slider."""
+    other = tuple(i for i in range(P.ndim) if i != int(mode))
+    return np.asarray(P, dtype=float).sum(axis=other)
+
+
+def plot_tensor_slice_explorer(
+    P: np.ndarray,
+    *,
+    mode: int = 2,
+    index: Optional[int] = None,
+    A: Optional[np.ndarray] = None,
+    B: Optional[np.ndarray] = None,
+    C: Optional[np.ndarray] = None,
+    title: Optional[str] = None,
+    cmap: Optional[str] = None,
+    log: bool = False,
+    interactive: bool = True,
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+):
+    """
+    Browse slices of a 3-way tensor with edge marginals.
+
+    Layout
+    ------
+    - **Centre**: heatmap of the current 2-D slice ``P`` with one index fixed.
+    - **Top**: column sums of that slice (sum over rows).
+    - **Left**: row sums of that slice (sum over columns).
+    - **Bottom**: full 1-D marginal along the sliced mode
+      (sum over the other two axes).  This profile is the slider track:
+      the highlighted bar marks the active index.
+
+    Parameters
+    ----------
+    P : (D0, D1, D2) array
+        Tensor to explore (typically a JPT).
+    mode : {0, 1, 2}
+        Axis to slide along.  Default ``2`` → slices ``P[:, :, k]``
+        (JPT index ``c`` / factor ``C``).
+    index : int, optional
+        Initial / static slice index (default: argmax of the mode marginal).
+    A, B, C : optional factor matrices
+        If given, the bottom panel also shows the selected row of the
+        factor tied to ``mode`` (``A[k]``, ``B[k]``, or ``C[k]``).
+    interactive : bool
+        If True and ``ipywidgets`` is available, return an interactive
+        widget with a slider.  Otherwise draw a single static figure.
+    """
+    P = np.asarray(P, dtype=float)
+    if P.ndim != 3:
+        raise ValueError(f"P must be 3-D; got shape {P.shape}")
+    mode = int(mode)
+    if mode not in (0, 1, 2):
+        raise ValueError(f"mode must be 0, 1, or 2; got {mode}")
+
+    D_mode = P.shape[mode]
+    row_ax, col_ax = _tensor_slice_axes(mode)
+    mode_marg = _tensor_mode_marginal(P, mode)
+    if index is None:
+        index = int(np.argmax(mode_marg)) if mode_marg.size else 0
+    index = int(np.clip(index, 0, max(D_mode - 1, 0)))
+
+    factors = (A, B, C)
+    factor = factors[mode]
+    if factor is not None:
+        factor = np.asarray(factor, dtype=float)
+        if factor.shape[0] != D_mode:
+            raise ValueError(
+                f"Factor for mode {mode} has {factor.shape[0]} rows, "
+                f"expected {D_mode}"
+            )
+
+    row_name = _TENSOR_MODE_NAMES[row_ax]
+    col_name = _TENSOR_MODE_NAMES[col_ax]
+    mode_name = _TENSOR_MODE_NAMES[mode]
+    if title is None:
+        title = (
+            f"Tensor slice explorer — fix {mode_name} "
+            f"({_TENSOR_MODE_DESC[mode]})"
+        )
+
+    cmap = cmap or _CMAP_AMP
+    vmin = float(P.min())
+    vmax = float(P.max())
+    if vmax <= vmin:
+        vmax = vmin + 1e-15
+    norm = None
+    if log:
+        pos = P[P > 0]
+        floor = float(pos.min()) if pos.size else 1e-15
+        norm = LogNorm(vmin=max(floor, 1e-15), vmax=max(vmax, floor * 10))
+
+    def _draw(k: int) -> plt.Figure:
+        from mpl_toolkits.axes_grid1 import make_axes_locatable
+
+        k = int(np.clip(k, 0, D_mode - 1))
+        sl = np.take(P, k, axis=mode)
+        row_sums = sl.sum(axis=1)   # one value per heatmap row
+        col_sums = sl.sum(axis=0)   # one value per heatmap column
+        slice_mass = float(sl.sum())
+        n_row, n_col = sl.shape
+
+        # Outer grid: [heatmap+edge marginals] over [slider track]
+        fig = plt.figure(figsize=figsize or (7.0, 7.4))
+        gs = fig.add_gridspec(
+            2, 1,
+            height_ratios=[1.0, 0.30],
+            hspace=0.28,
+            left=0.10, right=0.96, top=0.90, bottom=0.08,
+        )
+        ax_heat = fig.add_subplot(gs[0])
+        ax_slider = fig.add_subplot(gs[1])
+
+        # Edge marginals + colorbar locked to the heatmap box so their
+        # lengths match the heatmap borders exactly.
+        divider = make_axes_locatable(ax_heat)
+        ax_top = divider.append_axes("top", size="18%", pad=0.06, sharex=ax_heat)
+        ax_left = divider.append_axes("left", size="18%", pad=0.06, sharey=ax_heat)
+        ax_cbar = divider.append_axes("right", size="4%", pad=0.08)
+
+        # --- heatmap fills its axes box so edge marginals share exact borders ---
+        im_kw = dict(
+            cmap=cmap, aspect="auto", interpolation="nearest",
+            origin="upper",
+            extent=(-0.5, n_col - 0.5, n_row - 0.5, -0.5),
+        )
+        if norm is not None:
+            im = ax_heat.imshow(sl, norm=norm, **im_kw)
+        else:
+            im = ax_heat.imshow(sl, vmin=vmin, vmax=vmax, **im_kw)
+        ax_heat.set_xlim(-0.5, n_col - 0.5)
+        ax_heat.set_ylim(n_row - 0.5, -0.5)
+        ax_heat.set_xlabel(f"{col_name}  (axis {col_ax})")
+        ax_heat.set_ylabel(f"{row_name}  (axis {row_ax})")
+        ax_heat.tick_params(labelsize=7)
+        cbar = fig.colorbar(im, cax=ax_cbar)
+        cbar.set_label("value" if not log else "value (log)", fontsize=9)
+
+        # --- top: column sums, x locked to heatmap ---
+        ax_top.bar(
+            np.arange(n_col), col_sums,
+            width=1.0, color=_PALETTE[0], align="center",
+            edgecolor="none",
+        )
+        ax_top.set_xlim(-0.5, n_col - 0.5)
+        ax_top.set_ylabel(r"$\sum$" + f" {row_name}", fontsize=8)
+        ax_top.tick_params(labelbottom=False, labelsize=7)
+        ax_top.set_title(
+            f"{title}\n"
+            f"slice {mode_name}={k}   ·   "
+            f"slice mass $\\sum$={slice_mass:.4g}",
+            fontsize=11, fontweight="bold", pad=6,
+        )
+        _clean_axes(ax_top)
+
+        # --- left: row sums, flipped so bars grow toward the heatmap ---
+        ax_left.barh(
+            np.arange(n_row), row_sums,
+            height=1.0, color=_PALETTE[1], align="center",
+            edgecolor="none",
+        )
+        ax_left.set_ylim(n_row - 0.5, -0.5)
+        ax_left.invert_xaxis()  # base flush with heatmap, bars to the left
+        ax_left.set_xlabel(r"$\sum$" + f" {col_name}", fontsize=8)
+        ax_left.tick_params(labelleft=False, labelsize=7)
+        # Spine against the heatmap edge
+        ax_left.spines["right"].set_visible(True)
+        ax_left.spines["left"].set_visible(False)
+        ax_left.spines["top"].set_visible(False)
+
+        # --- bottom: mode marginal = slider track ---
+        xs = np.arange(D_mode)
+        face = [_PALETTE[3] if i == k else "#b0b0b0" for i in xs]
+        ax_slider.bar(xs, mode_marg, width=0.9, color=face, align="center")
+        ax_slider.axvline(k, color=_PALETTE[3], lw=1.4, alpha=0.9)
+        ax_slider.set_xlim(-0.5, D_mode - 0.5)
+        ax_slider.set_xlabel(
+            f"slice index {mode_name}  "
+            f"(slider · $\\sum_{{{row_name},{col_name}}} P$)",
+            fontsize=9,
+        )
+        ax_slider.set_ylabel("mass", fontsize=8)
+        ax_slider.tick_params(labelsize=7)
+        _clean_axes(ax_slider)
+
+        if factor is not None:
+            row_f = np.asarray(factor[k], dtype=float).ravel()
+            loadings = ", ".join(f"{v:.2g}" for v in row_f[:6])
+            more = "…" if row_f.size > 6 else ""
+            ax_slider.text(
+                0.99, 0.95,
+                f"factor {_TENSOR_MODE_NAMES[mode].upper()}[{k},:] "
+                f"= [{loadings}{more}]",
+                transform=ax_slider.transAxes,
+                ha="right", va="top", fontsize=7, color="0.25",
+                bbox=dict(
+                    boxstyle="round,pad=0.25", fc="white", ec="0.8", alpha=0.9,
+                ),
+            )
+
+        return fig
+
+    # ---- interactive widget path ----
+    if interactive:
+        try:
+            import ipywidgets as widgets
+            from IPython.display import display, clear_output
+        except ImportError:
+            interactive = False
+
+    if interactive:
+        # Avoid inline backend auto-displaying every intermediate figure.
+        was_interactive = plt.isinteractive()
+        plt.ioff()
+        out = widgets.Output()
+        slider = widgets.IntSlider(
+            value=index,
+            min=0,
+            max=max(D_mode - 1, 0),
+            step=1,
+            description=f"{mode_name}=",
+            continuous_update=False,  # redraw once per release (less flicker)
+            layout=widgets.Layout(width="70%"),
+            style={"description_width": "initial"},
+        )
+
+        def _render(k: int) -> None:
+            # Render to PNG so the inline backend cannot also auto-display
+            # the live Figure (that was causing duplicate outputs).
+            from IPython.display import Image
+            import io
+
+            with out:
+                clear_output(wait=True)
+                fig = _draw(int(k))
+                buf = io.BytesIO()
+                fig.savefig(buf, format="png", dpi=120, bbox_inches="tight")
+                plt.close(fig)
+                display(Image(buf.getvalue()))
+
+        def _on_change(change) -> None:
+            if change.get("name") != "value":
+                return
+            _render(change["new"])
+
+        _render(index)
+        slider.observe(_on_change, names="value")
+
+        ui = widgets.VBox([
+            widgets.HTML(
+                "<b>Drag the slider</b> to move along the bottom marginal "
+                f"(sum over {row_name},{col_name})."
+            ),
+            slider,
+            out,
+        ])
+        if was_interactive:
+            plt.ion()
+        if show:
+            display(ui)
+            return None  # avoid Jupyter auto-displaying the returned widget again
+        return ui
+
+    # ---- static figure ----
+    fig = _draw(index)
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+        plt.close(fig)
+        return None
     return fig
 
 
@@ -917,13 +1249,9 @@ def plot_hmm_data_overview(
     series_ylim = (y_lo - y_pad, y_hi + y_pad)
 
     state_colors = plt.get_cmap("tab10")(np.linspace(0, 0.8, K))
-    # Dark colours for markers / traces (readable on white).
+    # Dark colours for observation traces (readable on white).
     state_colors_dark = state_colors.copy()
     state_colors_dark[:, :3] *= 0.55
-    # Near-white tints for optional state-path banding only.
-    state_colors_light = np.ones_like(state_colors)
-    state_colors_light[:, :3] = 1.0 - 0.10 * (1.0 - state_colors[:, :3])
-    state_colors_light[:, 3] = 1.0
 
     for n in range(N):
         ax_pdf = fig.add_subplot(gs[n, 0])
@@ -992,30 +1320,43 @@ def plot_hmm_data_overview(
                 color="white" if v > 0.45 else "0.15",
             )
 
-    # State path — bright background, dark coloured step segments.
+    # State path — one coloured step polyline (no background fill overlay).
     ax_s = fig.add_subplot(gs[N, 1])
     ax_s.set_facecolor("white")
-    for k in range(K):
-        mask = states == k
-        if not np.any(mask):
-            continue
-        ax_s.fill_between(
-            t, -0.5, K - 0.5, where=mask,
-            color=state_colors_light[k], alpha=1.0, linewidth=0,
-            label=rf"$k={k}$",
-        )
-    for k in range(K):
-        yk = np.full(m, np.nan, dtype=float)
-        yk[states == k] = float(k)
-        ax_s.plot(t, yk, color=state_colors_dark[k], lw=2.2, solid_capstyle="butt")
-    ax_s.set_xlim(0, m - 1)
+    states = np.asarray(states, dtype=int).ravel()
+    if states.size != m:
+        raise ValueError(f"states length {states.size} != series length {m}")
+
+    from matplotlib.lines import Line2D
+
+    segs: List = []
+    seg_colors: List = []
+    for i in range(m - 1):
+        si = int(states[i])
+        segs.append([(float(i), float(si)), (float(i + 1), float(si))])
+        seg_colors.append(state_colors[si])
+        sj = int(states[i + 1])
+        if sj != si:
+            segs.append([(float(i + 1), float(si)), (float(i + 1), float(sj))])
+            seg_colors.append(state_colors[sj])
+    ax_s.add_collection(LineCollection(
+        segs, colors=seg_colors, linewidths=2.0,
+        capstyle="butt", zorder=2,
+    ))
+    ax_s.set_xlim(-0.5, m - 0.5)
     ax_s.set_ylim(-0.5, K - 0.5)
     ax_s.set_yticks(range(K))
     ax_s.set_ylabel("state", fontsize=9)
     ax_s.set_xlabel("time $t$", fontsize=10)
     ax_s.set_title("State path over time", fontsize=11, fontweight="bold", pad=6)
     ax_s.grid(True, axis="x", alpha=0.22, color="0.75")
-    ax_s.legend(fontsize=7, loc="upper right", ncol=min(K, 4), framealpha=0.95)
+    ax_s.legend(
+        handles=[
+            Line2D([0], [0], color=state_colors[k], lw=2.0, label=rf"$k={k}$")
+            for k in range(K)
+        ],
+        fontsize=7, loc="upper right", ncol=min(K, 4), framealpha=0.95,
+    )
     _clean_axes(ax_s)
 
     n_trans = int(np.sum(states[1:] != states[:-1]))
@@ -1037,6 +1378,8 @@ def plot_hmm_data_overview(
                     facecolor=fig.get_facecolor())
     if show:
         plt.show()
+        plt.close(fig)
+        return None  # avoid Jupyter double-display of the returned Figure
     return fig
 
 
@@ -1305,18 +1648,33 @@ def plot_jpt_unfold_comparison(
     P_est: np.ndarray,
     mode: int = 1,
     title: str = "JPT Unfolding Comparison",
+    titles: Optional[Tuple[str, ...]] = None,
+    *,
+    show_diff: bool = True,
+    log: bool = False,
     figsize: Optional[Tuple] = None,
     show: bool = True,
     save_path: Optional[str] = None,
-) -> plt.Figure:
-    """Stacked mode-n unfoldings: true, empirical, difference (3×1)."""
+) -> Optional[plt.Figure]:
+    """Stacked mode-n unfoldings: true vs estimated (optional difference).
+
+    Parameters
+    ----------
+    titles :
+        Optional labels for the first two (or all three) panels; defaults
+        are ``True``, ``Empirical``, ``Difference``.
+    show_diff :
+        If False, only the two factor panels are drawn (no difference row).
+    log :
+        If True, colour both probability panels with a shared ``LogNorm``
+        so faint mass is visible.
+    """
+    from matplotlib.colors import LogNorm
     from hmm_lib.core.jpt import unfold
 
     U_true = unfold(P_true, mode)
     U_est = unfold(P_est, mode)
-    diff = U_true - U_est
-    vmax = max(U_true.max(), U_est.max())
-    vabs = np.abs(diff).max()
+    vmax = float(max(U_true.max(), U_est.max()))
     if vmax <= 0:
         vmax = 1.0
 
@@ -1325,39 +1683,76 @@ def plot_jpt_unfold_comparison(
         1: "mode-2  P_(2)  rows: b",
         2: "mode-3  P_(3)  rows: c",
     }
+    panel = ["True", "Empirical", "Difference"]
+    if titles is not None:
+        for i, lab in enumerate(titles[:3]):
+            panel[i] = str(lab)
 
-    fig_h = figsize[1] if figsize else 9
+    n_rows = 3 if show_diff else 2
+    fig_h = figsize[1] if figsize else (9.0 if show_diff else 6.2)
     fig_w = figsize[0] if figsize else 18
-    fig, axes = plt.subplots(3, 1, figsize=(fig_w, fig_h))
+    fig, axes = plt.subplots(n_rows, 1, figsize=(fig_w, fig_h))
+    if n_rows == 1:
+        axes = [axes]
     fig.suptitle(
         f"{title}  ({mode_labels.get(mode, f'mode {mode}')})",
         fontsize=12,
         fontweight="bold",
     )
 
-    for ax, data, cmap, vmin, ttl in [
-        (axes[0], U_true, _CMAP_PROB, 0, "True"),
-        (axes[1], U_est, _CMAP_PROB, 0, "Empirical"),
-        (axes[2], diff, _CMAP_DIFF, -vabs, "Difference"),
-    ]:
-        im = ax.imshow(
-            data,
-            cmap=cmap,
-            vmin=vmin,
-            vmax=(vmax if cmap == _CMAP_PROB else vabs),
-            aspect="auto",
-            interpolation="nearest",
+    if log:
+        pos = np.concatenate([U_true.ravel(), U_est.ravel()])
+        pos = pos[pos > 0]
+        vmin_log = float(pos.min()) if pos.size else vmax * 1e-6
+        # Floor so near-zeros don't dominate the log range.
+        vmin_log = max(vmin_log, vmax * 1e-5)
+        norm = LogNorm(vmin=vmin_log, vmax=vmax)
+        for ax, data, ttl in (
+            (axes[0], U_true, panel[0]),
+            (axes[1], U_est, panel[1]),
+        ):
+            im = ax.imshow(
+                np.ma.masked_less_equal(data, 0.0),
+                cmap=_CMAP_PROB, norm=norm,
+                aspect="auto", interpolation="nearest",
+            )
+            plt.colorbar(im, ax=ax, shrink=0.85, pad=0.01)
+            ax.set_title(ttl, fontsize=10, loc="left")
+            ax.set_xlabel("flattened modes")
+            ax.set_ylabel("row index")
+    else:
+        for ax, data, ttl in (
+            (axes[0], U_true, panel[0]),
+            (axes[1], U_est, panel[1]),
+        ):
+            im = ax.imshow(
+                data, cmap=_CMAP_PROB, vmin=0, vmax=vmax,
+                aspect="auto", interpolation="nearest",
+            )
+            plt.colorbar(im, ax=ax, shrink=0.85, pad=0.01)
+            ax.set_title(ttl, fontsize=10, loc="left")
+            ax.set_xlabel("flattened modes")
+            ax.set_ylabel("row index")
+
+    if show_diff:
+        diff = U_true - U_est
+        vabs = float(np.abs(diff).max()) or 1.0
+        im = axes[2].imshow(
+            diff, cmap=_CMAP_DIFF, vmin=-vabs, vmax=vabs,
+            aspect="auto", interpolation="nearest",
         )
-        plt.colorbar(im, ax=ax, shrink=0.85, pad=0.01)
-        ax.set_title(ttl, fontsize=10, loc="left")
-        ax.set_xlabel("flattened modes")
-        ax.set_ylabel("row index")
+        plt.colorbar(im, ax=axes[2], shrink=0.85, pad=0.01)
+        axes[2].set_title(panel[2], fontsize=10, loc="left")
+        axes[2].set_xlabel("flattened modes")
+        axes[2].set_ylabel("row index")
 
     plt.tight_layout()
     if save_path:
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     if show:
         plt.show()
+        plt.close(fig)
+        return None  # avoid Jupyter double-display of the returned Figure
     return fig
 
 
@@ -1493,6 +1888,148 @@ def plot_emission_overlap(
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
     if show:
         plt.show()
+        plt.close(fig)
+        return None  # avoid Jupyter double-display of the returned Figure
+    return fig
+
+
+def plot_emission_spread_gallery(
+    spreads: List[float],
+    *,
+    K: int = 4,
+    D: int = 24,
+    epsilon: float = 0.1,
+    seed: int = 0,
+    channel: int = 0,
+    title: str = "Emissions under different emission_spread",
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> Optional[plt.Figure]:
+    """
+    Gallery of categorical emissions as ``emission_spread`` varies.
+
+    Layout mirrors ``plot_jpt_noise_gallery`` (columns = conditions), but the
+    dial is **spread** rather than SNR:
+
+    **Columns** = ``emission_spread`` values (small → hard / overlapped;
+    large → easy / peaked).
+    **Rows** = emission PDF curves | $O$ heatmap | cosine-overlap matrix.
+
+    Each column uses ``HMM.random(..., emission_spread=s, rng=seed)`` so the
+    random layout is comparable across columns (same seed); only bump width
+    changes with spread.
+    """
+    from matplotlib.gridspec import GridSpec
+
+    if not spreads:
+        raise ValueError("spreads must be non-empty")
+
+    # Import here to avoid a circular import at module load.
+    from hmm_lib.core.hmm.model import HMM
+    from hmm_lib.utils.metrics.bounds import overlap_norm_metric
+
+    n = len(spreads)
+    Os: List[np.ndarray] = []
+    grams: List[np.ndarray] = []
+    scores: List[float] = []
+    for s in spreads:
+        hmm = HMM.random(
+            K=K, D=D, N=max(channel + 1, 1),
+            epsilon=epsilon, emission_spread=float(s),
+            rng=np.random.default_rng(seed),
+        )
+        O = np.asarray(hmm.O[channel], dtype=float)
+        Os.append(O)
+        norms = np.linalg.norm(O, axis=0)
+        norms = np.where(norms < 1e-15, 1.0, norms)
+        On = O / norms[np.newaxis, :]
+        grams.append(On.T @ On)
+        scores.append(overlap_norm_metric(O))
+
+    # Shared PDF y-lim from the *largest* spread (sharpest peaks) so wide
+    # bumps look flatter in comparison — same idea as clean-O in the noise gallery.
+    sharp = Os[int(np.argmax(spreads))]
+    pdf_ylim = (0.0, float(sharp.max()) * 1.15)
+
+    fig_w = figsize[0] if figsize else max(2.7 * n + 1.8, 14.0)
+    fig_h = figsize[1] if figsize else 8.6
+    fig = plt.figure(figsize=(fig_w, fig_h), facecolor="white")
+    fig.suptitle(title, fontsize=12, fontweight="bold", color="0.1", y=0.98)
+
+    width_ratios = [0.55] + [1.0] * n
+    gs = GridSpec(
+        3, n + 1, figure=fig,
+        width_ratios=width_ratios,
+        height_ratios=[1.05, 1.15, 1.05],
+        left=0.04, right=0.98, top=0.90, bottom=0.06,
+        wspace=0.28, hspace=0.38,
+    )
+
+    row_names = [
+        "Emission PDFs",
+        r"Emission $O$ (heatmap)",
+        "Cosine overlap",
+    ]
+    for r, name in enumerate(row_names):
+        ax = fig.add_subplot(gs[r, 0])
+        ax.set_axis_off()
+        ax.text(
+            0.95, 0.5, name, transform=ax.transAxes,
+            ha="right", va="center", fontsize=10, fontweight="bold",
+            color="0.2",
+        )
+
+    for j, (s, O, G, score) in enumerate(zip(spreads, Os, grams, scores)):
+        # --- PDF curves ---
+        ax = fig.add_subplot(gs[0, j + 1])
+        _plot_emission_pdfs(
+            ax, O,
+            title=rf"spread$={s:g}$" + "\n" + rf"$\phi={score:.3f}$",
+            title_loc="top",
+            title_fontsize=10, ylim=pdf_ylim,
+        )
+        if j > 0:
+            ax.set_ylabel("")
+
+        # --- O heatmap ---
+        ax = fig.add_subplot(gs[1, j + 1])
+        sns.heatmap(
+            O, ax=ax, cmap=_CMAP_PROB, vmin=0, vmax=float(sharp.max()),
+            cbar=(j == n - 1),
+            cbar_kws={"shrink": 0.75, "label": "prob"} if j == n - 1 else None,
+            xticklabels=range(K), yticklabels=False,
+        )
+        ax.set_xlabel("state $k$")
+        ax.set_ylabel("symbol $d$" if j == 0 else "")
+        ax.set_title(rf"$O$ @ spread$={s:g}$", fontsize=10, pad=4)
+
+        # --- overlap ---
+        ax = fig.add_subplot(gs[2, j + 1])
+        sns.heatmap(
+            G, ax=ax, cmap="YlOrRd", vmin=0, vmax=1,
+            annot=K <= 6, fmt=".2f", linewidths=0.4,
+            cbar=(j == n - 1),
+            cbar_kws={"shrink": 0.75, "label": "cosine"} if j == n - 1 else None,
+            xticklabels=range(K), yticklabels=range(K),
+        )
+        ax.set_xlabel("state $k$")
+        ax.set_ylabel("state $k'$" if j == 0 else "")
+        ax.set_title("overlap", fontsize=10, pad=4)
+
+    fig.text(
+        0.5, 0.01,
+        r"$\phi=\|G-I\|_F/\sqrt{K(K-1)}$ (Frobenius column overlap). "
+        r"Larger emission_spread $\Rightarrow$ narrower bumps $\Rightarrow$ smaller $\phi$.",
+        ha="center", fontsize=9, color="0.35",
+    )
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+        plt.close(fig)
+        return None
     return fig
 
 
@@ -1637,6 +2174,294 @@ def plot_benchmark_summary(
     if show:
         plt.show()
     return fig
+
+
+# ---------------------------------------------------------------------------
+# Math-foundations diagrams (HMM sequence, JPT volume, CPD rank-1 sum)
+# ---------------------------------------------------------------------------
+
+def plot_hmm_sequence_diagram(
+    *,
+    n_steps: int = 4,
+    n_channels: int = 3,
+    title: str = "Multichannel HMM generative story",
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> Optional[plt.Figure]:
+    """
+    Block diagram of a multichannel HMM path.
+
+    Shared hidden chain (T, pi); at each time, N channel emissions
+    O^(n) produce Y_t^(n).
+    """
+    from matplotlib.patches import FancyBboxPatch, FancyArrowPatch
+
+    if n_steps < 2:
+        raise ValueError("n_steps must be >= 2")
+    if n_channels < 1:
+        raise ValueError("n_channels must be >= 1")
+
+    # Layout in axes fractions; keep padding so patches / labels stay in-frame.
+    x_pitch = 1.55
+    x0 = 1.55
+    y_x = 0.82
+    y_obs0 = 0.52
+    y_gap = 0.13
+    y_min = y_obs0 - (n_channels - 1) * y_gap - 0.16
+    fig_w = figsize[0] if figsize else max(9.0, 1.7 * n_steps + 2.5)
+    fig_h = figsize[1] if figsize else max(4.0, 3.0 + 0.55 * n_channels)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
+    ax.set_xlim(-0.05, x0 + (n_steps - 1) * x_pitch + 1.55)
+    ax.set_ylim(y_min, 1.08)
+    ax.axis("off")
+    ax.set_title(title, fontsize=12, fontweight="bold", pad=8)
+
+    def _box(x, y, text, *, fc, tw=0.85, th=0.085, fs=9):
+        ax.add_patch(FancyBboxPatch(
+            (x - tw / 2, y - th / 2), tw, th,
+            boxstyle="round,pad=0.012,rounding_size=0.02",
+            facecolor=fc, edgecolor="0.25", linewidth=1.2, zorder=2,
+            clip_on=True,
+        ))
+        ax.text(x, y, text, ha="center", va="center", fontsize=fs,
+                fontweight="bold", zorder=3, clip_on=True)
+
+    def _arrow(x0_, y0_, x1_, y1_, label=None, *, color="0.3", fs=8):
+        ax.add_patch(FancyArrowPatch(
+            (x0_, y0_), (x1_, y1_), arrowstyle="-|>", mutation_scale=10,
+            lw=1.2, color=color, zorder=1, clip_on=True,
+        ))
+        if label is not None:
+            ax.text(
+                0.5 * (x0_ + x1_), 0.5 * (y0_ + y1_) + (0.03 if abs(y0_ - y1_) < 1e-9 else 0.0),
+                label, ha="center", va="bottom" if abs(y0_ - y1_) < 1e-9 else "center",
+                fontsize=fs, color=color, clip_on=True,
+            )
+
+    _box(0.45, y_x, r"$\pi$", fc="#e8f1ff", tw=0.55, th=0.08)
+    _arrow(0.75, y_x, 1.10, y_x)
+
+    xs = [x0 + i * x_pitch for i in range(n_steps)]
+    for i, x in enumerate(xs):
+        t = i + 1
+        _box(x, y_x, rf"$X_{{{t}}}$", fc="#d9ecff", tw=0.9, th=0.09, fs=10)
+        if i < n_steps - 1:
+            _arrow(x + 0.48, y_x, xs[i + 1] - 0.48, y_x, r"$T$", fs=9)
+        # one bracket arrow from X down, label O^{(n)} beside the stack
+        y_last = y_obs0 - (n_channels - 1) * y_gap
+        _arrow(x, y_x - 0.055, x, y_obs0 + 0.05, None, color="0.45")
+        ax.text(
+            x + 0.48, 0.5 * (y_x + y_obs0),
+            r"$O^{(n)}$", fontsize=8, color="0.4", ha="left", va="center",
+            clip_on=True,
+        )
+        for n in range(n_channels):
+            y = y_obs0 - n * y_gap
+            _box(
+                x, y, rf"$Y_{{{t}}}^{{({n + 1})}}$",
+                fc="#ffe8cc", tw=0.95, th=0.07, fs=8,
+            )
+
+    ax.text(xs[-1] + 0.95, y_x, r"$\cdots$", ha="center", va="center", fontsize=14)
+    ax.text(
+        0.5 * (xs[0] + xs[-1]), y_min + 0.05,
+        rf"Shared $(T,\pi)$  ·  $N={n_channels}$ observation channels",
+        ha="center", fontsize=9, color="0.35",
+    )
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.90, bottom=0.08)
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+        plt.close(fig)
+        return None
+    return fig
+
+
+def plot_jpt_3d(
+    P: np.ndarray,
+    *,
+    title: str = "Joint probability tensor $P$",
+    threshold_frac: float = 0.08,
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> Optional[plt.Figure]:
+    """Public 3-D volumetric view of a single JPT (wrapper around ``_jpt_volume_3d``)."""
+    P = np.asarray(P, dtype=float)
+    if P.ndim != 3 or P.shape[0] != P.shape[1] or P.shape[1] != P.shape[2]:
+        raise ValueError(f"P must be cubic (D,D,D); got {P.shape}")
+
+    fig = plt.figure(figsize=figsize or (4.0, 3.4))
+    ax = fig.add_subplot(111, projection="3d")
+    _jpt_volume_3d(
+        ax, P, vmax=float(P.max()), threshold_frac=threshold_frac, point_size=26.0,
+    )
+    ax.set_title(title, fontsize=11, fontweight="bold", pad=4)
+    fig.text(
+        0.5, 0.02,
+        r"$P_{abc}=P(Y_{t-1}=a,\,Y_t=b,\,Y_{t+1}=c)$",
+        ha="center", fontsize=9, color="0.35",
+    )
+    plt.tight_layout()
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+        plt.close(fig)
+        return None
+    return fig
+
+
+def plot_cpd_rank1_decomposition(
+    A: np.ndarray,
+    B: np.ndarray,
+    C: np.ndarray,
+    lam: np.ndarray,
+    *,
+    P: Optional[np.ndarray] = None,
+    title: str = r"$P$ as a sum of rank-1 tensors",
+    max_components: Optional[int] = None,
+    figsize: Optional[Tuple] = None,
+    show: bool = True,
+    save_path: Optional[str] = None,
+) -> Optional[plt.Figure]:
+    r"""
+    CPD visualisation with volumetric JPTs (not schematic bar-glyphs).
+
+    Column layout (equal-width panels so all 3-D axes match)
+    -------------------------------------------------------
+    - Col 0: $\pi$ (top), spacer, volumetric $P$ (bottom).
+    - Col $k{+}1$: the three mode vectors $A_{:k},B_{:k},C_{:k}$ as a
+      $D\times 3$ heatmap and as overlaid line plots, then the rank-1
+      volume $\pi_k A_{:k}\otimes B_{:k}\otimes C_{:k}$.
+    """
+    from matplotlib.gridspec import GridSpec
+
+    A = np.asarray(A, dtype=float)
+    B = np.asarray(B, dtype=float)
+    C = np.asarray(C, dtype=float)
+    lam = np.asarray(lam, dtype=float).ravel()
+    D, K = A.shape
+    if B.shape != (D, K) or C.shape != (D, K) or lam.size != K:
+        raise ValueError("A,B,C must be (D,K) and lam length K")
+
+    n_show = K if max_components is None else min(K, int(max_components))
+    comps = [
+        lam[k] * np.multiply.outer(np.multiply.outer(A[:, k], B[:, k]), C[:, k])
+        for k in range(n_show)
+    ]
+    if P is None:
+        P_plot = np.sum(
+            [
+                lam[k] * np.multiply.outer(np.multiply.outer(A[:, k], B[:, k]), C[:, k])
+                for k in range(K)
+            ],
+            axis=0,
+        )
+    else:
+        P_plot = np.asarray(P, dtype=float)
+
+    # Distinct colors for the three modes A,B,C (not for states).
+    mode_colors = ("#1f77b4", "#ff7f0e", "#2ca02c")
+    state_colors = plt.get_cmap("tab10")(np.linspace(0, 0.85, max(n_show, 1)))
+
+    n_cols = 1 + n_show
+    fig_w = figsize[0] if figsize else max(10.5, 2.55 * n_cols)
+    fig_h = figsize[1] if figsize else 8.0
+    fig = plt.figure(figsize=(fig_w, fig_h))
+    fig.suptitle(title, fontsize=13, fontweight="bold", y=0.985)
+
+    # Equal column widths → identical 3-D panel sizes.
+    gs = GridSpec(
+        3, n_cols, figure=fig,
+        height_ratios=[1.05, 0.95, 1.35],
+        left=0.04, right=0.99, top=0.92, bottom=0.045,
+        wspace=0.30, hspace=0.40,
+    )
+
+    # --- column 0: π, spacer, P ---
+    ax_pi = fig.add_subplot(gs[0, 0])
+    sns.heatmap(
+        lam.reshape(-1, 1), ax=ax_pi, cmap=_CMAP_PROB, vmin=0, vmax=1,
+        annot=True, fmt=".2f", cbar=False, linewidths=0.4,
+        xticklabels=[r"$\pi$"], yticklabels=[str(k) for k in range(K)],
+    )
+    ax_pi.set_title(r"$\pi$", fontsize=11, fontweight="bold")
+
+    fig.add_subplot(gs[1, 0]).axis("off")
+
+    vmax = max(float(P_plot.max()), 1e-15)
+    vol_kw = dict(vmax=vmax, point_size=16.0)
+    axP = fig.add_subplot(gs[2, 0], projection="3d")
+    _jpt_volume_3d(axP, P_plot, threshold_frac=0.08, **vol_kw)
+    axP.set_title(r"$P$", fontsize=11, fontweight="bold", pad=2)
+
+    # Shared scales across state columns
+    x = np.arange(D)
+    stack_max = max(
+        float(np.max(np.column_stack([A[:, k], B[:, k], C[:, k]])))
+        for k in range(n_show)
+    )
+    y_max = max(stack_max * 1.08, 1e-9)
+    heat_vmax = max(stack_max, 1e-12)
+
+    for k in range(n_show):
+        col = k + 1
+        # 1-based labels (A_1, B_1, C_1)
+        k1 = k + 1
+        M_k = np.column_stack([A[:, k], B[:, k], C[:, k]])
+        xtick = [rf"$A_{{:{k1}}}$", rf"$B_{{:{k1}}}$", rf"$C_{{:{k1}}}$"]
+
+        ax = fig.add_subplot(gs[0, col])
+        sns.heatmap(
+            M_k, ax=ax, cmap=_CMAP_PROB, vmin=0, vmax=heat_vmax,
+            cbar=False, xticklabels=xtick, yticklabels=False,
+        )
+        ax.set_title(rf"$A_{{:{k1}}},\,B_{{:{k1}}},\,C_{{:{k1}}}$", fontsize=10)
+        ax.tick_params(axis="x", labelsize=8)
+
+        axv = fig.add_subplot(gs[1, col])
+        for vec, lab, c in (
+            (A[:, k], rf"$A_{{:{k1}}}$", mode_colors[0]),
+            (B[:, k], rf"$B_{{:{k1}}}$", mode_colors[1]),
+            (C[:, k], rf"$C_{{:{k1}}}$", mode_colors[2]),
+        ):
+            axv.plot(x, vec, color=c, lw=1.7, label=lab)
+        axv.set_xlim(0, D - 1)
+        axv.set_ylim(0, y_max)
+        axv.set_xlabel("symbol", fontsize=8)
+        axv.set_ylabel("prob" if k == 0 else "", fontsize=8)
+        axv.set_title(rf"mode vectors for $k={k1}$", fontsize=9)
+        if k == n_show - 1:
+            axv.legend(fontsize=7, loc="upper right", frameon=False)
+
+        ax3 = fig.add_subplot(gs[2, col], projection="3d")
+        _jpt_volume_3d(
+            ax3, comps[k], threshold_frac=0.04, alpha_max=0.7, **vol_kw,
+        )
+        ax3.set_title(
+            rf"$\pi_{{{k1}}}\,A_{{:{k1}}}\otimes B_{{:{k1}}}\otimes C_{{:{k1}}}$",
+            fontsize=9, color=state_colors[k], pad=2,
+        )
+
+    fig.text(
+        0.5, 0.005,
+        r"$P=\sum_k \pi_k\,A_{:k}\otimes B_{:k}\otimes C_{:k}$"
+        r"  (vector outer products; not Khatri–Rao)"
+        r"  ·  each column $k$ shows the three mode vectors of that rank-1 term",
+        ha="center", fontsize=9, color="0.35",
+    )
+
+    if save_path:
+        fig.savefig(save_path, dpi=150, bbox_inches="tight")
+    if show:
+        plt.show()
+        plt.close(fig)
+        return None
+    return fig
+
 
 
 # ---------------------------------------------------------------------------

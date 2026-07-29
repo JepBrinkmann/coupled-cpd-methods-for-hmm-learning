@@ -62,6 +62,7 @@ from hmm_lib.utils.metrics.bounds import (
     emission_overlap_metric,
     emission_overlap_matrix,
     overlap_norm_metric,
+    emission_overlap_score,
     factor_jpt_noise,
     factor_channel_gain,
     factor_emission_conditioning,

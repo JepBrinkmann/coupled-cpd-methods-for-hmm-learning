@@ -82,6 +82,7 @@ from tests.common.sweep_common import (
     try_resume_raw,
     with_optional_bw,
     _attach_timing,
+    _backfill_bw_multistream,
     _log_trial_line,
     _trial_already_done,
 )
@@ -242,6 +243,42 @@ def run_noise_sweep(
     meta_out["bw_max_iter"] = int(bw_max_iter)
     if bw_max_samples is not None:
         meta_out["bw_max_samples"] = int(bw_max_samples)
+
+    if include_bw:
+        noise_stds_list = list(meta_out.get("noise_stds") or [])
+
+        def _noise_problem_cfg(_i: int, _ratio: float) -> dict:
+            return dict(
+                K=K, D=D, N=N, m=m,
+                epsilon=epsilon,
+                signal_std=signal_std,
+                noise_std=float(noise_stds_list[_i]) if _i < len(noise_stds_list) else 0.0,
+            )
+
+        def _make_noise_problem(*, seed: int, **cfg):
+            return make_noise_problem(seed=seed, **cfg)
+
+        _backfill_bw_multistream(
+            raw=raw,
+            raw_time=raw_time,
+            problem_seeds=problem_seeds,
+            methods=methods,
+            sweep_values=values,
+            n_trials=n_trials,
+            seeds=[seed0 + j for j in range(n_trials)],
+            base_config={},
+            override_param="noise",
+            bw_runs_eff=bw_runs_eff,
+            bw_max_iter=bw_max_iter,
+            bw_max_samples=bw_max_samples,
+            results_path=results_path,
+            sweep_name="noise",
+            param_name="σ_n²/σ_sig²",
+            meta_out=meta_out,
+            plot=plot,
+            make_problem_fn=_make_noise_problem,
+            problem_cfg_fn=_noise_problem_cfg,
+        )
 
     total = len(values) * n_trials
     bar = tqdm(

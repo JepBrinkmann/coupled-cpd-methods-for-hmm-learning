@@ -48,6 +48,7 @@ class Coupled_ALS_NNLS_CPD:
         verbose: bool = False,
         warm_start=None,
         lambda_T: float = 0.0,
+        store_jpt_recon_history: bool = True,
     ):
         if lambda_T < 0:
             raise ValueError("lambda_T must be >= 0")
@@ -61,6 +62,7 @@ class Coupled_ALS_NNLS_CPD:
         self.perm_method = perm_method
         self.rng = rng or np.random.default_rng()
         self.verbose = verbose
+        self.store_jpt_recon_history = bool(store_jpt_recon_history)
         self.warm_start = warm_start
         self.lambda_T = float(lambda_T)
 
@@ -193,7 +195,8 @@ class Coupled_ALS_NNLS_CPD:
                 recon.append(P_hat)
                 total_loss += float(np.linalg.norm((jpts[n] - P_hat).ravel()))
             loss_history.append(total_loss)
-            jpt_recon_history.append(recon)
+            if self.store_jpt_recon_history:
+                jpt_recon_history.append(recon)
 
             if self.verbose and (it % 100 == 0 or it < 5):
                 print(

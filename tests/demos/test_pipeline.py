@@ -250,9 +250,9 @@ def _build_eval_results(results_fit, hmm):
 def run_demo(
     K=4, D=15, N=3,
     m=20_000,
-    m_baum_welch=50_000,
+    m_baum_welch=None,
     m_bw_multistream=None,
-    bw_mode="both",
+    bw_mode="multistream",
     bw_backend="hmmlearn",
     bw_max_iter=100,
     epsilon=0.1,
@@ -618,16 +618,17 @@ def _parse_cli_args() -> "argparse.Namespace":
     p.add_argument("--N", type=int, default=5)
     p.add_argument("-m", "--m", type=int, default=1_000_000,
                    help="Number of observations per channel for JPT / CPD.")
-    p.add_argument("--m-baum-welch", type=int, default=0,
-                   help="Enable BaumWelch; caps independent/joint sample length "
-                        "(0 = skip all BW). Multistream uses full -m by default.")
+    p.add_argument("--m-baum-welch", type=int, default=None,
+                   help="Cap for independent/joint BW sample length "
+                        "(default: same as -m). Pass 0 to skip all BW.")
     p.add_argument("--m-bw-multistream", type=int, default=None,
-                   help="Optional cap for multistream BW only (default: all -m).")
+                   help="Optional cap for multistream BW only "
+                        "(default: same as -m).")
     p.add_argument("--bw-mode",
                    choices=["both", "multistream", "independent", "joint"],
-                   default="both",
-                   help="BaumWelch runs: both multistream+independent "
-                        "(default), or a single mode.")
+                   default="multistream",
+                   help="BaumWelch runs: multistream only (default), "
+                        "both, independent, or joint.")
     p.add_argument("--bw-backend",
                    choices=["hmmlearn", "pomegranate"],
                    default="hmmlearn",
@@ -639,7 +640,7 @@ def _parse_cli_args() -> "argparse.Namespace":
     p.add_argument("--emission-spread", type=float, default=2.0,
                    help="Per-state emission concentration "
                         "(Dirichlet-like; smaller = more spread out).")
-    p.add_argument("--seed", type=int, default=12)
+    p.add_argument("--seed", type=int, default=274349274)
     p.add_argument("--save", action="store_true",
                    help="Save plots to disk instead of opening windows.")
     p.add_argument("--hard-lambda-T", type=float, default=0.0,

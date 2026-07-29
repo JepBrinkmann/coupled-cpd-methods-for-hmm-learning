@@ -315,11 +315,19 @@ def cpd_condition_number(
 
 def emission_overlap(O: np.ndarray) -> float:
     """
-    Average pairwise cosine similarity between columns of O.
-    High overlap (near 1) means states have similar emission distributions,
-    which degrades CPD identifiability.
+    Average off-diagonal cosine similarity of emission columns.
+
+    Equivalent to ``emission_overlap_score`` /
+    ``emission_overlap_metric``::
+
+        (sum(G) - K) / (K*(K-1)) ∈ [0, 1]
+
+    High values (near 1) mean states share similar emissions and CPD
+    identifiability degrades.
     """
     K = O.shape[1]
+    if K < 2:
+        return 0.0
     norms = np.linalg.norm(O, axis=0)
     norms = np.where(norms < 1e-15, 1.0, norms)
     O_norm = O / norms[np.newaxis, :]

@@ -77,7 +77,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
                    default="errorbar",
                    help="band = GP-style median + IQR + 10-90 band, "
-                        "box = box plots per method, both = side-by-side.")
+                        "box = box plots per method, both = band primary + companion *_box.png.")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
@@ -128,7 +128,7 @@ def main() -> None:
           f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
           f"spread={args.emission_spread}, n_trials={args.n_trials})")
     plot_cfg = dict(
-        xlabel=r"Transition perturbation strength  $arepsilon$",
+        xlabel=r"Transition perturbation strength  $\varepsilon$",
         title=(f"HMM reconstruction error vs epsilon  "
                f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
                f"runs={args.n_trials})"),

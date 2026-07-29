@@ -58,6 +58,7 @@ class PINV_BCD_CPD:
         o_passes: int = 2,
         perm_method: str = "brute",
         align_signal: str = "T",
+        store_jpt_recon_history: bool = True,
     ):
         if perm_method not in {"brute", "hungarian", "qap", "spectral"}:
             raise ValueError(
@@ -82,6 +83,7 @@ class PINV_BCD_CPD:
         self.simplex_proj = simplex_proj
         self.rng = rng or np.random.default_rng()
         self.verbose = verbose
+        self.store_jpt_recon_history = bool(store_jpt_recon_history)
         self.warm_start = warm_start
         self.init = init
         self.init_epsilon = float(init_epsilon)
@@ -211,7 +213,8 @@ class PINV_BCD_CPD:
                 total_loss += float(np.linalg.norm((jpts[n] - P_hat).ravel()))
             loss_history.append(total_loss)
             recon = [reconstruct_jpt_from_OTpi(O_n, T, pi) for O_n in O]
-            jpt_recon_history.append(recon)
+            if self.store_jpt_recon_history:
+                jpt_recon_history.append(recon)
 
             rel_change = T_delta / max(np.linalg.norm(T_prev, "fro"), 1e-15)
             if self.verbose and (it % 50 == 0 or it < 3):

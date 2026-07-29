@@ -18,7 +18,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["jupyter", "ipykernel", "streamlit", "nbformat"]
+dev = ["jupyter", "ipykernel", "ipywidgets", "streamlit", "nbformat"]
 
 [tool.setuptools.packages.find]
 include = ["hmm_lib*"]

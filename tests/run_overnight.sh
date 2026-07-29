@@ -16,7 +16,7 @@
 # Environment overrides (also accepted as flags where noted):
 #   PHASE=1|2            same as --phase
 #   ONLY=a,b,c           same as --only (job ids; see --list)
-#   RUNS=10              trials per sweep point (extend later with --resume)
+#   RUNS=20              trials per sweep point (extend later with --resume)
 #   M=1000000            fixed sample size (not swept)
 #   MAX_ITER=1000        CP max iterations
 #   EPSILON=0.1          Dirichlet prior strength
@@ -26,6 +26,9 @@
 #   SKIP_SAMPLES=1       skip samples even if selected
 #   SKIP_ALPHA_LAMBDA=1  skip α×λ heatmap even if selected
 #   SKIP_NOISE=1         skip noise even if selected
+#   INCLUDE_BW=1         also fit BW_multistream on every trial (default on)
+#   BW_MAX_ITER=100      EM iters for BW
+#   BW_MAX_SAMPLES=500000  cap BW sequence length (full m is very slow)
 #
 # Every 1-D step passes --resume so a crash (or a later --runs bump) can
 # continue from tests/output/sweeps/*.json.  Default batch: m=1e6, 10 runs,
@@ -47,7 +50,8 @@ Options:
   -h, --help      Show this help.
 
 Env: PHASE, ONLY, RUNS, M, MAX_ITER, EPSILON, EMISSION_SPREAD, PYTHON,
-     SKIP_CHANNELS, SKIP_SAMPLES, SKIP_ALPHA_LAMBDA, SKIP_NOISE.
+     SKIP_CHANNELS, SKIP_SAMPLES, SKIP_ALPHA_LAMBDA, SKIP_NOISE,
+     INCLUDE_BW, BW_MAX_ITER, BW_MAX_SAMPLES.
 
 Examples:
   bash tests/run_overnight.sh --phase 1
@@ -101,11 +105,23 @@ if [[ -z "${PYTHON:-}" ]]; then
   fi
 fi
 
-RUNS="${RUNS:-10}"
+RUNS="${RUNS:-20}"
 M="${M:-1000000}"
 MAX_ITER="${MAX_ITER:-1000}"
 EPSILON="${EPSILON:-0.1}"
 EMISSION_SPREAD="${EMISSION_SPREAD:-2.0}"
+# BW multistream baseline: on by default for overnight comparisons.
+INCLUDE_BW="${INCLUDE_BW:-1}"
+BW_MAX_ITER="${BW_MAX_ITER:-100}"
+BW_MAX_SAMPLES="${BW_MAX_SAMPLES:-500000}"
+
+BW_ARGS=()
+if [[ "$INCLUDE_BW" == "1" ]]; then
+  BW_ARGS=(--include-bw --bw-max-iter "$BW_MAX_ITER")
+  if [[ -n "$BW_MAX_SAMPLES" && "$BW_MAX_SAMPLES" != "0" ]]; then
+    BW_ARGS+=(--bw-max-samples "$BW_MAX_SAMPLES")
+  fi
+fi
 
 # Job registry: id|phase|description
 # Phase 1 ≈ lighter/medium axis sweeps; phase 2 ≈ heavy + multi-curve jobs.
@@ -206,6 +222,13 @@ LOG="$OUT_DIR/run_${STAMP}${PHASE_TAG}.log"
 mkdir -p "$OUT_DIR" "$ROOT/tests/output/sweeps"
 
 export PYTHONUNBUFFERED=1
+# Cap BLAS/OpenMP threads — 16-way OpenBLAS temporary buffers were OOM-killing
+# the machine (~13GB RSS) and taking Cursor down with them.
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-4}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
+export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-4}"
+export MALLOC_ARENA_MAX="${MALLOC_ARENA_MAX:-2}"
 
 step() {
   local name="$1"
@@ -239,7 +262,8 @@ echo "Python: $PYTHON"
 echo "Log:  $LOG"
 echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}"
 echo "RUNS=$RUNS  M=$M  MAX_ITER=$MAX_ITER  EPSILON=$EPSILON  EMISSION_SPREAD=$EMISSION_SPREAD"
-echo "Est. full batch: ~12–18 h at m=1e6 / 10 runs; one phase: ~6–9 h"
+echo "INCLUDE_BW=$INCLUDE_BW  BW_MAX_ITER=$BW_MAX_ITER  BW_MAX_SAMPLES=$BW_MAX_SAMPLES"
+echo "Est. full batch: ~12–18 h at m=1e6 / 10 runs; one phase: ~6–9 h (+BW overhead)"
 
 # --- Phase 1: standard axis sweeps ------------------------------------------
 
@@ -247,34 +271,35 @@ maybe_step states 1 "sweep_states" \
   "$PYTHON" -m tests.sweeps.sweep_states \
     --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step emissions 1 "sweep_emissions" \
   "$PYTHON" -m tests.sweeps.sweep_emissions \
     --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step epsilon 1 "sweep_epsilon" \
   "$PYTHON" -m tests.sweeps.sweep_epsilon \
     --epsilon-min 1e-5 --epsilon-max 1.0 --num-points 20 --runs "$RUNS" --m "$M" \
-    --emission-spread "$EMISSION_SPREAD" --max-iter "$MAX_ITER" --resume --no-progress
+    --emission-spread "$EMISSION_SPREAD" --max-iter "$MAX_ITER" --resume --no-progress \
+    "${BW_ARGS[@]}"
 
 maybe_step emission_spread 1 "sweep_emission_spread" \
   "$PYTHON" -m tests.sweeps.sweep_emission_spread \
     --spread-min 0.5 --spread-max 2.5 --num-points 20 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress
+    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step noise 1 "sweep_noise" \
   "$PYTHON" -m tests.sweeps.sweep_noise \
     --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress
+    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step lambda_T 1 "sweep_lambda_T" \
   "$PYTHON" -m tests.sweeps.sweep_lambda_T \
     --lambda-min 1e-4 --lambda-max 1.0 --num-points 20 --runs "$RUNS" \
     --emission-spread "$EMISSION_SPREAD" --m "$M" \
-    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress
+    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 # --- Phase 2: heavy + multi-curve / 2-D -------------------------------------
 
@@ -282,31 +307,32 @@ maybe_step samples 2 "sweep_samples (m up to 1e7)" \
   "$PYTHON" -m tests.sweeps.sweep_samples \
     --m-min 10000 --m-max 10000000 --num-points 20 --runs "$RUNS" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step channels 2 "sweep_channels (N up to 200)" \
   "$PYTHON" -m tests.sweeps.sweep_channels \
     --N-min 2 --N-max 200 --num-points 20 --scale log --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step hard_variants 2 "sweep_hard_variants" \
   "$PYTHON" -m tests.sweeps.sweep_hard_variants \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" \
     --m "$M" --epsilon "$EPSILON" --max-iter "$MAX_ITER" --lambda-T 0.1 \
-    --resume --no-progress
+    --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step spread_lambda 2 "sweep_spread_lambda (PINV_BCD λ_T curves)" \
   "$PYTHON" -m tests.sweeps.sweep_spread_lambda \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress
+    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step spread_lambda_structured 2 \
   "sweep_spread_lambda_structured (Structured_BCD λ_T curves)" \
   "$PYTHON" -m tests.sweeps.sweep_spread_lambda_structured \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress
+    --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
+# α×λ heatmap is Structured-only (no --include-bw CLI).
 maybe_step alpha_lambda_structured 2 "sweep_alpha_lambda_structured (α×λ heatmap)" \
   "$PYTHON" -m tests.sweeps.sweep_alpha_lambda_structured \
     --num-points 20 --runs "$RUNS" --m "$M" \

@@ -129,7 +129,7 @@ class HMM:
         N: int,
         epsilon: float = 0.1,
         emission_spread: float = 2.0,
-        rng: Optional[np.random.Generator] = None,
+        rng: Optional[np.random.Generator | int] = None,
     ) -> "HMM":
         """
         Generate a random multivariate HMM.
@@ -149,13 +149,26 @@ class HMM:
             more off-diagonal mass / faster mixing; half-normal noise gives
             more heterogeneous self-loops than ``U[0,1]``.
         emission_spread : float
-            Controls separation between per-state emission means.
-            Higher → more distinct emission distributions.
-        rng : np.random.Generator, optional
-            Random number generator for reproducibility.
+            Inverse width dial for discrete Gaussian-bump emissions (legacy
+            name). Centers are **evenly spaced** with mean spacing
+            ``Δ ≈ D/K``; the bump width is
+            ``σ ≈ D / (K · emission_spread)`` (plus mild per-state /
+            per-channel mean and width jitter). Larger ``emission_spread`` →
+            **narrower** bumps (smaller state emission width / easier
+            overlap), not a larger mean gap. Each channel also gets a
+            distinct state↔center permutation; bumps stay clean Gaussians
+            (no additive shape noise).
+        rng : np.random.Generator or int, optional
+            Random number generator (or integer seed) for reproducibility.
         """
         if rng is None:
             rng = np.random.default_rng()
+        elif isinstance(rng, (int, np.integer)):
+            rng = np.random.default_rng(int(rng))
+        elif not isinstance(rng, np.random.Generator):
+            raise TypeError(
+                f"rng must be None, int, or np.random.Generator; got {type(rng)!r}"
+            )
 
         # Transition matrix: diagonally dominant with half-normal noise.
         # |N(0,1)| has heavier tails than U[0,1], so self-loops differ more
@@ -166,23 +179,16 @@ class HMM:
         # Initial distribution: stationary of T
         pi = _stationary(T)
 
-        # Emission matrices: shared Gaussian-bump template, then a distinct
-        # random state-column permutation per channel so no two channels
-        # share the same state→emission assignment (when K! allows).
+        # Emission matrices: discrete Gaussian bumps (normal PDFs on the
+        # symbol axis). Mean spacing Δ ≈ D/K; width σ ≈ D/(K·emission_spread).
+        # Each channel gets a distinct state↔center permutation plus mild
+        # per-state / per-channel mean and width jitter (no shape noise).
         import math
 
-        O_raw = np.zeros((D, K))
-        # Mild per-state width jitter so bumps are not identical clones
+        x = np.arange(D, dtype=float)
+        base_centers = (np.arange(K, dtype=float) + 0.5) * (D / K)
         width0 = max(1.0, D / (K * emission_spread))
-        width_scale = 1.0 + 0.20 * np.linspace(-1.0, 1.0, K)
-        width_scale = rng.permutation(width_scale)
-        for k in range(K):
-            center = int((k + 0.5) * D / K)
-            width = max(1.0, width0 * float(width_scale[k]))
-            x = np.arange(D)
-            bump = np.exp(-0.5 * ((x - center) / width) ** 2)
-            O_raw[:, k] = bump
-        O_template = _col_stochastic(O_raw)
+        delta = D / K
 
         O_list = []
         used_perms: set[tuple[int, ...]] = set()
@@ -193,7 +199,20 @@ class HMM:
                 if perm not in used_perms or len(used_perms) >= max_unique:
                     break
             used_perms.add(perm)
-            O_list.append(O_template[:, list(perm)])
+
+            O_raw = np.zeros((D, K))
+            for k in range(K):
+                slot = perm[k]
+                center = float(base_centers[slot]) + 0.12 * delta * float(
+                    rng.uniform(-1.0, 1.0)
+                )
+                width = max(
+                    1.0,
+                    width0 * (1.0 + 0.28 * float(rng.uniform(-1.0, 1.0))),
+                )
+                # Clean Gaussian bump on the discrete alphabet.
+                O_raw[:, k] = np.exp(-0.5 * ((x - center) / width) ** 2)
+            O_list.append(_col_stochastic(O_raw))
 
         return cls(T=T, O=O_list, pi=pi)
 
@@ -259,7 +278,9 @@ def sample_hmm(
     hmm: HMM,
     m: int,
     rng: Optional[np.random.Generator] = None,
-) -> List[np.ndarray]:
+    *,
+    return_states: bool = False,
+):
     """
     Sample a length-m observation sequence from a multivariate HMM.
 
@@ -269,12 +290,16 @@ def sample_hmm(
     m   : int
         Sequence length.
     rng : np.random.Generator, optional
+    return_states : bool
+        If True, also return the shared hidden path of length ``m``.
 
     Returns
     -------
     data : list of N np.ndarray, each shape (m,)
         data[n][t] is the discrete observation (integer in [0, D-1])
         at time t for channel n.
+    states : np.ndarray, shape (m,), optional
+        Only if ``return_states`` is True.
     """
     if rng is None:
         rng = np.random.default_rng()
@@ -295,6 +320,8 @@ def sample_hmm(
             obs[t] = rng.choice(D, p=hmm.O[n][:, states[t]])
         data.append(obs)
 
+    if return_states:
+        return data, states
     return data
 
 
@@ -302,10 +329,14 @@ def sample_hmm_fast(
     hmm: HMM,
     m: int,
     rng: Optional[np.random.Generator] = None,
-) -> List[np.ndarray]:
+    *,
+    return_states: bool = False,
+):
     """
     Vectorised sampler — much faster than sample_hmm for large m.
     Uses cumulative sum trick to avoid per-step Python loops.
+
+    If ``return_states`` is True, also return the shared hidden path.
     """
     if rng is None:
         rng = np.random.default_rng()
@@ -333,4 +364,6 @@ def sample_hmm_fast(
             obs[t] = np.searchsorted(O_cum[:, states[t]], u_obs[t])
         data.append(obs)
 
+    if return_states:
+        return data, states
     return data

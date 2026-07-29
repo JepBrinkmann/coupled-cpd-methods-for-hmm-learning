@@ -57,6 +57,7 @@ class Mirror_BCD_CPD:
         md_step_T: float = 0.3,
         md_inner: int = 3,
         ls_weight: float = 0.6,
+        store_jpt_recon_history: bool = True,
     ):
         if init not in {"identity_perturbed", "random"}:
             raise ValueError(f"unknown init {init!r}")
@@ -71,6 +72,7 @@ class Mirror_BCD_CPD:
         self.simplex_proj = simplex_proj
         self.rng = rng or np.random.default_rng()
         self.verbose = verbose
+        self.store_jpt_recon_history = bool(store_jpt_recon_history)
         self.warm_start = warm_start
         self.init = init
         self.init_epsilon = float(init_epsilon)
@@ -218,7 +220,8 @@ class Mirror_BCD_CPD:
                 total_loss += float(np.linalg.norm((jpts[n] - P_hat).ravel()))
             loss_history.append(total_loss)
             recon = [reconstruct_jpt_from_OTpi(O_n, T, pi) for O_n in O]
-            jpt_recon_history.append(recon)
+            if self.store_jpt_recon_history:
+                jpt_recon_history.append(recon)
 
             rel_change = T_delta / max(np.linalg.norm(T_prev, "fro"), 1e-15)
             if self.verbose and (it % 50 == 0 or it < 3):

@@ -433,20 +433,24 @@ def fit_cp_methods(
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
         perm_method=perm_method, rng=rng_u,
+        store_jpt_recon_history=False,
     ).fit(jpts)
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
         perm_method=perm_method, rng=rng_c,
+        store_jpt_recon_history=False,
     ).fit(jpts)
     hard_kw = dict(
         K=K, max_iter=max_iter, tol=tol,
         init=hard_init, init_epsilon=hard_init_epsilon,
+        store_jpt_recon_history=False,
     )
     r_a = Coupled_ALS_NNLS_CPD(
         K=K, max_iter=max_iter, tol=tol,
         rng=rng_a, alpha=structured_alpha,
         warm_start=r_c if hard_warm_start else None,
         lambda_T=hard_lambda_T,
+        store_jpt_recon_history=False,
     ).fit(jpts)
     r_h = PINV_BCD_CPD(
         rng=rng_h, **hard_kw,
@@ -1034,6 +1038,115 @@ def _trial_already_done(
     return len(raw[methods[0]][value_idx]) > trial_idx
 
 
+def _backfill_bw_multistream(
+    *,
+    raw: Dict[str, Dict[int, List[float]]],
+    raw_time: Dict[str, Dict[int, List[float]]],
+    problem_seeds: Dict[int, List[int]],
+    methods: Tuple[str, ...],
+    sweep_values: List,
+    n_trials: int,
+    seeds: List[int],
+    base_config: Dict[str, Any],
+    override_param: str,
+    bw_runs_eff: int,
+    bw_max_iter: int,
+    bw_max_samples: Optional[int],
+    results_path: Optional[str],
+    sweep_name: str,
+    param_name: str,
+    meta_out: Dict[str, Any],
+    plot: Optional[Dict[str, Any]],
+    make_problem_fn=None,
+    problem_cfg_fn=None,
+) -> int:
+    """
+    Append missing ``BW_multistream`` scores onto CP-only checkpoints.
+
+    When a sweep was run without ``--include-bw`` and is later resumed with
+    it, CP trials are already stored under ``methods[0]``.  Re-running those
+    trials would double-count CP errors, so this only fits BW for each
+    ``(value, trial)`` that already has CP results but lacks BW
+    (up to ``bw_runs_eff``).
+    """
+    if BW_METHOD not in methods:
+        return 0
+
+    make_fn = make_problem_fn or make_problem
+    n_filled = 0
+
+    for i, v in enumerate(sweep_values):
+        if problem_cfg_fn is not None:
+            problem_cfg = problem_cfg_fn(i, v)
+        else:
+            cfg = dict(base_config)
+            cfg[override_param] = v
+            problem_cfg, _ = _split_config(cfg)
+
+        n_cp = len(raw[methods[0]][i])
+        n_bw = len(raw[BW_METHOD][i])
+        for j in range(min(n_cp, bw_runs_eff, n_trials)):
+            if j < n_bw:
+                continue
+            if j < len(problem_seeds[i]):
+                problem_seed = int(problem_seeds[i][j])
+            else:
+                problem_seed = int(seeds[j])
+
+            t0 = time.perf_counter()
+            with quiet_nested_tqdm():
+                hmm, _jpts, data = make_fn(seed=problem_seed, **problem_cfg)
+                perm_method = "brute" if hmm.K <= 6 else "qap"
+                scored: List[TrialResult] = []
+                _maybe_bw_trial(
+                    scored, hmm, data,
+                    include_bw=True,
+                    seed=problem_seed,
+                    perm_method=perm_method,
+                    bw_max_iter=bw_max_iter,
+                    bw_max_samples=bw_max_samples,
+                    problem_seed=problem_seed,
+                )
+            duration_s = time.perf_counter() - t0
+            for tr in scored:
+                raw[tr.method][i].append(float(tr.total_err))
+                raw_time[tr.method][i].append(float(tr.elapsed_s))
+            n_filled += 1
+            trial_scores = {tr.method: float(tr.total_err) for tr in scored}
+            print(
+                f"  [bw-backfill] {sweep_name}={v}  trial={j + 1}/{n_trials}  "
+                f"BW={trial_scores.get(BW_METHOD, float('nan')):.4f}  "
+                f"dt={duration_s:.1f}s",
+                flush=True,
+            )
+            if results_path:
+                fits_dir = fits_dir_for_results_json(results_path)
+                for tr in scored:
+                    save_trial_fit_artifact(
+                        fits_dir, i, j, tr, sweep_value=v,
+                    )
+                save_sweep_results(
+                    results_path,
+                    sweep_name=sweep_name,
+                    param_name=param_name,
+                    sweep_values=sweep_values,
+                    methods=methods,
+                    raw=raw,
+                    raw_time=raw_time,
+                    meta=meta_out,
+                    plot=plot,
+                    problem_seeds=problem_seeds,
+                )
+
+    if n_filled:
+        print(
+            f"Backfilled {n_filled} BW_multistream trial(s) onto existing CP "
+            f"checkpoint.",
+            flush=True,
+        )
+    return n_filled
+
+
 def _log_trial_line(
     *,
     sweep_name: str,
@@ -1125,11 +1238,13 @@ def fit_hard_variants(
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
         perm_method=perm_method, rng=rng_c,
+        store_jpt_recon_history=False,
     ).fit(jpts)
 
     base_kw = dict(
         K=K, max_iter=max_iter, tol=tol,
         init=init, init_epsilon=init_epsilon, warm_start=None,
+        store_jpt_recon_history=False,
     )
     r_hard = PINV_BCD_CPD(
         **base_kw, rng=rng_h, lambda_T=0.0, perm_method=perm_method,
@@ -1143,6 +1258,7 @@ def fit_hard_variants(
         K=K, max_iter=max_iter, tol=tol, rng=rng_s,
         init=init, init_epsilon=init_epsilon, warm_start=None,
         lambda_T=0.0, perm_method=perm_method,
+        store_jpt_recon_history=False,
     ).fit(jpts)
 
     return {
@@ -1232,10 +1348,12 @@ def fit_spread_lambda_comparison(
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
         perm_method=perm_method, rng=rng_u,
+        store_jpt_recon_history=False,
     ).fit(jpts)
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
         perm_method=perm_method, rng=rng_c,
+        store_jpt_recon_history=False,
     ).fit(jpts)
 
     struct_kw = dict(
@@ -1243,6 +1361,7 @@ def fit_spread_lambda_comparison(
         init=init, init_epsilon=init_epsilon, warm_start=None,
         lambda_T=0.0, alpha=structured_alpha,
         perm_method=perm_method, align_signal=align_signal,
+        store_jpt_recon_history=False,
     )
     out: Dict[str, "FitResult"] = {
         "Uncoupled": r_u,
@@ -1256,6 +1375,7 @@ def fit_spread_lambda_comparison(
             init=init, init_epsilon=init_epsilon, warm_start=None,
             lambda_T=lam,
             perm_method=perm_method, align_signal=align_signal,
+            store_jpt_recon_history=False,
         ).fit(jpts)
     return out
 
@@ -1569,6 +1689,7 @@ def run_sweep(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    bw_runs: Optional[int] = None,
     results_path: Optional[str] = None,
     resume: bool = False,
     meta: Optional[Dict[str, Any]] = None,
@@ -1581,7 +1702,8 @@ def run_sweep(
     aggregate the per-method totals.
 
     Pass ``include_bw=True`` to also fit multistream Baum–Welch on the same
-    sampled sequences (optional; much slower).
+    sampled sequences (optional; much slower).  ``bw_runs`` caps how many of
+    the ``n_trials`` indices also run BW (default: all).
 
     If ``results_path`` is set, per-trial errors/times are checkpointed to JSON
     after every trial (crash-safe).  Pass ``resume=True`` to skip completed
@@ -1607,6 +1729,7 @@ def run_sweep(
         include_bw=include_bw,
         bw_max_iter=bw_max_iter,
         bw_max_samples=bw_max_samples,
+        bw_runs=bw_runs,
         results_path=results_path,
         resume=resume,
         meta=meta,
@@ -1628,6 +1751,7 @@ def run_custom_sweep(
     include_bw: bool = False,
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
+    bw_runs: Optional[int] = None,
     results_path: Optional[str] = None,
     resume: bool = False,
     meta: Optional[Dict[str, Any]] = None,
@@ -1639,7 +1763,8 @@ def run_custom_sweep(
 
     When ``include_bw`` is True, ``BW_multistream`` is appended to ``methods`` and
     ``data`` / BW kwargs are passed into ``trial_fn`` (which should forward them
-    to ``_maybe_bw_trial`` / the ``trial_*`` helpers).
+    to ``_maybe_bw_trial`` / the ``trial_*`` helpers).  ``bw_runs`` caps how many
+    trial indices per sweep point also run BW (default: all).
 
     See ``run_sweep`` for ``results_path`` / ``resume`` JSON checkpointing.
     """
@@ -1663,6 +1788,7 @@ def run_custom_sweep(
         include_bw=include_bw,
         bw_max_iter=bw_max_iter,
         bw_max_samples=bw_max_samples,
+        bw_runs=bw_runs,
         results_path=results_path,
         resume=resume,
         meta=meta,
@@ -1686,12 +1812,16 @@ def _run_sweep_loop(
     include_bw: bool,
     bw_max_iter: int,
     bw_max_samples: Optional[int],
+    bw_runs: Optional[int] = None,
     results_path: Optional[str],
     resume: bool,
     meta: Optional[Dict[str, Any]],
     plot: Optional[Dict[str, Any]],
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """Shared trial loop for ``run_sweep`` / ``run_custom_sweep``."""
+    bw_runs_eff = (
+        n_trials if bw_runs is None else max(0, min(int(bw_runs), n_trials))
+    )
     raw, raw_time, n_skipped, problem_seeds = try_resume_raw(
         results_path,
         sweep_values=sweep_values,
@@ -1710,6 +1840,32 @@ def _run_sweep_loop(
     meta_out.setdefault("base_config", dict(base_config))
     meta_out.setdefault("seeds", list(seeds[:n_trials]))
     meta_out.setdefault("init_seed_policy", "same_as_problem")
+    meta_out["include_bw"] = bool(include_bw)
+    meta_out["bw_runs"] = int(bw_runs_eff)
+    meta_out["bw_max_iter"] = int(bw_max_iter)
+    if bw_max_samples is not None:
+        meta_out["bw_max_samples"] = int(bw_max_samples)
+
+    if include_bw:
+        _backfill_bw_multistream(
+            raw=raw,
+            raw_time=raw_time,
+            problem_seeds=problem_seeds,
+            methods=methods,
+            sweep_values=sweep_values,
+            n_trials=n_trials,
+            seeds=list(seeds[:n_trials]),
+            base_config=base_config,
+            override_param=override_param,
+            bw_runs_eff=bw_runs_eff,
+            bw_max_iter=bw_max_iter,
+            bw_max_samples=bw_max_samples,
+            results_path=results_path,
+            sweep_name=sweep_name,
+            param_name=param_name,
+            meta_out=meta_out,
+            plot=plot,
+        )
 
     total = len(sweep_values) * n_trials
     bar = tqdm(
@@ -1731,6 +1887,7 @@ def _run_sweep_loop(
                 continue
 
             problem_seed = int(seeds[j])
+            include_bw_trial = bool(include_bw) and (j < bw_runs_eff)
             with quiet_nested_tqdm():
                 t_trial0 = time.perf_counter()
                 hmm, jpts, data = make_problem(seed=problem_seed, **problem_cfg)
@@ -1742,7 +1899,7 @@ def _run_sweep_loop(
                         tol=solver_cfg.get("tol", 1e-15),
                         hard_lambda_T=solver_cfg.get("hard_lambda_T", 0.0),
                         data=data,
-                        include_bw=include_bw,
+                        include_bw=include_bw_trial,
                         bw_max_iter=bw_max_iter,
                         bw_max_samples=bw_max_samples,
                     )
@@ -1752,7 +1909,7 @@ def _run_sweep_loop(
                         seed=problem_seed,
                         problem_seed=problem_seed,
                         data=data,
-                        include_bw=include_bw,
+                        include_bw=include_bw_trial,
                         bw_max_iter=bw_max_iter,
                         bw_max_samples=bw_max_samples,
                         **solver_cfg,
@@ -2024,9 +2181,12 @@ def _plot_box(
     """
     Clustered box plots: one group per sweep value, methods side-by-side.
 
-    Whiskers use the 10–90% percentiles.  Only **outliers** (trials outside
-    those whiskers) are overplotted with method markers — inliers stay in
-    the box.  With a single trial the box collapses to a short stub.
+    Box = Q1–Q3 (IQR; grows with trial spread ≈ std).  Whiskers use Tukey's
+    rule (1.5×IQR) and end at the most extreme **non-outlier** trial
+    (min/max of points inside the fences) — not fixed percentiles.
+    Markers are only true outliers beyond those fences; tightly packed
+    runs (typical at n≈10) usually show none.  With a single trial the
+    box collapses to a short stub.
     """
     x = np.asarray(x, dtype=float)
     populated = _populated_sweep_indices(summary, methods, len(x))
@@ -2041,6 +2201,13 @@ def _plot_box(
     pal = palette or _PALETTE
     centers = np.arange(len(populated), dtype=float)
     tick_labels = [_format_box_tick(float(x[i]), log_x=log_x) for i in populated]
+
+    # Grey separators between x-groups (not background bands).
+    for left, right in zip(centers[:-1], centers[1:]):
+        ax.axvline(
+            0.5 * (left + right),
+            color="0.65", alpha=0.55, lw=0.9, zorder=0,
+        )
 
     for k, m in enumerate(methods):
         color = pal.get(m, method_color(m, k))
@@ -2073,27 +2240,32 @@ def _plot_box(
         bp = ax.boxplot(
             data, positions=positions, widths=box_w * 0.85,
             patch_artist=True, manage_ticks=False,
-            showfliers=True, whis=(10, 90),
+            showfliers=True, whis=1.5,
             flierprops=dict(
                 marker=marker, markersize=5.5,
                 markerfacecolor=color, markeredgecolor="white",
                 markeredgewidth=0.45, alpha=0.95, linestyle="none",
+                zorder=3,
             ),
+            zorder=2,
         )
         for patch in bp["boxes"]:
             patch.set_facecolor(color)
             patch.set_alpha(box_alpha)
             patch.set_edgecolor(color)
             patch.set_linewidth(1.0)
+            patch.set_zorder(2)
         for elt in ("whiskers", "caps"):
             for line in bp[elt]:
                 line.set_color(color)
                 line.set_alpha(0.85)
                 line.set_linewidth(1.0)
+                line.set_zorder(2)
         for line in bp["medians"]:
             line.set_color("black")
             line.set_alpha(0.75)
             line.set_linewidth(1.1)
+            line.set_zorder(2)
         # Hide fliers for single-trial stubs (synthetic spread is not real data).
         for fl, vals in zip(bp["fliers"], raw_trials):
             if vals.size < 2:
@@ -2110,8 +2282,9 @@ def _plot_box(
     ax.set_xticklabels(tick_labels, rotation=45 if len(populated) > 10 else 0,
                        ha="right" if len(populated) > 10 else "center")
     ax.set_xlim(centers[0] - 0.6, centers[-1] + 0.6)
-    ax.grid(True, axis="y", alpha=0.3, which="both")
+    ax.grid(True, axis="y", alpha=0.3, which="both", zorder=0)
     ax.grid(False, axis="x")
+    ax.set_axisbelow(True)
 
 
 def _plot_time(
@@ -2357,15 +2530,15 @@ def _plot_error_time_layout(
     line_alpha: float = 0.55,
     annotate_perm_switch_k: Optional[int] = None,
 ) -> "plt.Figure":
-    """1×2: error (mean ± std) left, runtime right when available."""
+    """2×1: error (mean ± std) on top, runtime below when available."""
     import matplotlib.pyplot as plt
 
     has_time = _has_timing(summary, methods)
     x = np.asarray(sweep_values, dtype=float)
     if has_time:
         fig, (ax_err, ax_time) = plt.subplots(
-            1, 2, figsize=(14, 5.5),
-            constrained_layout=True,
+            2, 1, figsize=(10, 9.0),
+            constrained_layout=True, sharex=True,
         )
     else:
         fig, ax_err = plt.subplots(figsize=(10, 5.8), constrained_layout=True)
@@ -2378,7 +2551,6 @@ def _plot_error_time_layout(
         title="Total error (mean ± std over trials)",
     )
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-    ax_err.set_xlabel(xlabel)
     if ax_time is not None:
         _plot_time(
             ax_time, x, summary, methods=methods, palette=palette,
@@ -2386,6 +2558,8 @@ def _plot_error_time_layout(
         )
         ax_time.set_xlabel(xlabel)
         ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
+    else:
+        ax_err.set_xlabel(xlabel)
 
     fig.suptitle(title, fontsize=12, fontweight="bold")
     if annotate_perm_switch_k is not None:
@@ -2435,7 +2609,7 @@ def _plot_box_time_layout(
         ax_err.set_yscale("log")
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
     ax_err.set_title(
-        "Error (whiskers = 10–90%; markers = outliers only)",
+        "Error (whiskers = 1.5×IQR → min/max inliers; markers = Tukey outliers)",
         fontsize=10, fontweight="bold",
     )
     ax_err.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
@@ -2450,7 +2624,7 @@ def _plot_box_time_layout(
         ax_time.set_ylabel("Fit time (s)")
         ax_time.set_xlabel(xlabel)
         ax_time.set_title(
-            "Runtime (whiskers = 10–90%; markers = outliers only)",
+            "Runtime (whiskers = 1.5×IQR → min/max inliers; markers = Tukey outliers)",
             fontsize=10, fontweight="bold",
         )
         ax_time.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
@@ -2487,20 +2661,21 @@ def plot_sweep(
     perm_brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K,
 ) -> None:
     """
-    Sweep visualisation: error and runtime side-by-side (1×2).
+    Sweep visualisation: error and runtime stacked (2×1).
 
     ``style`` selects the **primary** figure written to ``save_path``:
       - ``"errorbar"`` (default): mean ± std lines (alpha ``line_alpha``) for
-        error (left) and time (right).  No per-method subplot grid.
+        error (top) and time (bottom).  No per-method subplot grid.
       - ``"band"``: median + 10–90% band (and time when available).
-      - ``"box"``: clustered boxplots for error (left) and time (right).
-      - ``"both"``: band | box side-by-side on top, time strip below.
+      - ``"box"``: clustered boxplots for error (top) and time (bottom).
+      - ``"both"``: same primary as ``"band"`` (no embedded box panel).
 
     When ``also_box=True`` and ``save_path`` is set, a companion
     ``*_box.png`` is always written with the 2×1 stacked boxplot layout
     (error on top, runtime below; unless the primary style is already
-    ``"box"``, in which case only one file is saved).  Box markers show
-    outliers outside the 10–90% whiskers only.
+    ``"box"``, in which case only one file is saved).  So ``"both"`` /
+    ``"band"`` / ``"errorbar"`` all write a separate box file by default.
+    Box markers show Tukey outliers beyond 1.5×IQR whiskers only.
 
     If ``annotate_perm_switch`` is True, draw a vertical cutoff and footnote
     for the default brute→QAP cross-channel alignment switch at
@@ -2551,61 +2726,7 @@ def plot_sweep(
             annotate_perm_switch_k=perm_k,
         )
         _save(fig, save_path)
-    elif style == "both":
-        if has_time:
-            fig = plt.figure(figsize=(15, 9.2))
-            gs = fig.add_gridspec(2, 2, height_ratios=[2, 1], hspace=0.38, wspace=0.25)
-            ax_band = fig.add_subplot(gs[0, 0])
-            ax_box = fig.add_subplot(gs[0, 1], sharey=ax_band)
-            ax_time = fig.add_subplot(gs[1, :])
-            axes = (ax_band, ax_box)
-        else:
-            fig, axes = plt.subplots(1, 2, figsize=(15, 5.8), sharey=True)
-            ax_band, ax_box = axes
-            ax_time = None
-        _plot_band(ax_band, x, summary, log_y=log_y, methods=methods, palette=palette)
-        ax_band.set_title("Median + 10-90% band",
-                          fontsize=10, fontweight="bold")
-        _plot_box(ax_box, x, summary, log_y=log_y, log_x=log_x,
-                  methods=methods, palette=palette)
-        ax_box.set_title("Box plots (whiskers = 10-90%)",
-                          fontsize=10, fontweight="bold")
-        for ax in axes:
-            if log_x:
-                ax.set_xscale("log")
-            if log_y:
-                ax.set_yscale("log")
-            ax.grid(True, alpha=0.3, which="both")
-            ax.legend(framealpha=0.9, fontsize=8, ncol=2)
-        ax_band.set_xlabel("" if ax_time is not None else xlabel)
-        ax_box.set_xlabel("" if ax_time is not None else xlabel)
-        ax_band.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-        if ax_time is not None:
-            _plot_time(
-                ax_time, x, summary, methods=methods,
-                palette=palette, log_x=log_x, style="errorbar",
-                line_alpha=line_alpha,
-            )
-            ax_time.set_xlabel(xlabel)
-            ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
-        fig.suptitle(title, fontsize=12, fontweight="bold")
-        if perm_k is not None:
-            annotate_perm_switch(
-                fig, (ax_band, ax_time) if ax_time is not None else (ax_band,),
-                sweep_values, brute_max_K=perm_k, categorical=False,
-                with_footnote=True,
-            )
-            # Box panel uses categorical x — vline only (footnote already set).
-            populated = _populated_sweep_indices(summary, methods, len(x))
-            if populated:
-                annotate_perm_switch(
-                    fig, (ax_box,), x[populated],
-                    brute_max_K=perm_k, categorical=True,
-                    with_footnote=False,
-                )
-        plt.tight_layout()
-        _save(fig, save_path)
-    else:  # band
+    else:  # band or both — primary is band only; box goes to *_box.png
         if has_time:
             fig = plt.figure(figsize=(10, 8.4))
             gs = fig.add_gridspec(2, 1, height_ratios=[2, 1], hspace=0.28)
@@ -2735,6 +2856,7 @@ def run_structured_alpha_lambda_grid(
                     warm_start=None,
                     lambda_T=lam, alpha=alpha,
                     perm_method=perm_method, align_signal=align_signal,
+                    store_jpt_recon_history=False,
                 ).fit(jpts)
                 aligned = align_fit_result(
                     res, hmm, method=perm_method,

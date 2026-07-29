@@ -41,6 +41,7 @@ class UncoupledCPD:
         perm_method: str = "brute",
         rng: Optional[np.random.Generator] = None,
         verbose: bool = False,
+        store_jpt_recon_history: bool = True,
     ):
         self.K = K
         self.max_iter = max_iter
@@ -48,6 +49,7 @@ class UncoupledCPD:
         self.perm_method = perm_method
         self.rng = rng or np.random.default_rng()
         self.verbose = verbose
+        self.store_jpt_recon_history = bool(store_jpt_recon_history)
 
     def fit(self, jpts: List[np.ndarray]) -> FitResult:
         t0 = time.time()
@@ -193,7 +195,8 @@ class UncoupledCPD:
                 T_n = proj_col_stochastic(np.linalg.pinv(B_t) @ C_t)
                 pi_n = _stationary(T_n)
                 recon_t.append(reconstruct_jpt_from_OTpi(O_n, T_n, pi_n))
-            jpt_recon_history.append(recon_t)
+            if self.store_jpt_recon_history:
+                jpt_recon_history.append(recon_t)
 
         return FitResult(
             T=T_final,
