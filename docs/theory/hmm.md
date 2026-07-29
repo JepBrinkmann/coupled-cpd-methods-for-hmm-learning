@@ -1,88 +1,109 @@
 # Hidden Markov Models
 
-Code: [`hmm_lib/core/hmm.py`](../../hmm_lib/core/hmm.py).
+**One shared hidden Markov chain, $N$ categorical observation channels.**
+That is the generative model this library learns. Everything else—JPTs,
+CPD factors, soft/hard coupling, Baum–Welch—is machinery for recovering
+the parameters $(T,\{O^{(n)}\},\pi)$ from data.
+
+Code: [`hmm_lib/core/hmm/`](../../hmm_lib/core/hmm/).
 
 Background: ([Norris, 1998](../references.md#ref-norris1998));
-multistream EM:
-([Baggenstoss, 2001](../references.md#ref-baggenstoss2001));
-coupled CPD learning:
-([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)).
+multistream EM ([Baggenstoss, 2001](../references.md#ref-baggenstoss2001));
+coupled CPD learning ([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)).
 
-## What is an HMM?
+---
 
-A **Hidden Markov Model** is a generative model for sequential data with:
+## The model in one glance
 
-1. a latent (unobserved) Markov chain $X_1,X_2,\ldots$, and
-2. observations $Y_t$ emitted conditionally on $X_t$.
-
-Given the current state, the next state depends only on the present
-(Markov property), and the observation depends only on the current state
-(conditional independence of emissions given the chain).
-
-## Multivariate discrete HMM (this library)
-
-This project uses a **multivariate** discrete HMM: **one shared hidden
-chain**, **$N$ observation channels** with independent emissions given
-the state.
-
-$$
+```math
 \begin{aligned}
-X_t &\in \{1,\ldots,K\}, \\
-Y_t^{(n)} &\in \{1,\ldots,D\},
-\quad n=1,\ldots,N.
+X_t &\in \{1,\ldots,K\}
+&&\text{hidden state (shared across channels)}, \\
+Y_t^{(n)} &\in \{1,\ldots,D\}
+&&\text{observation on channel }n=1,\ldots,N.
 \end{aligned}
-$$
+```
 
-### Parameters
+| Parameter | Shape | Constraint | Meaning |
+|-----------|-------|------------|---------|
+| $T$ | $K\times K$ | column-stochastic | $`T_{ij}=P(X_{t+1}=i\mid X_t=j)`$ |
+| $O^{(n)}$ | $D\times K$ | column-stochastic | $`O^{(n)}_{dk}=P(Y_t^{(n)}=d\mid X_t=k)`$ |
+| $\pi$ | $K$ | probability vector | stationary law of $`X_t`$ |
 
-| Parameter | Constraint | Probabilistic meaning |
-|-----------|------------|------------------------|
-| $T\in\mathbb{R}^{K\times K}$ | column-stochastic | $T_{ij}=P(X_{t+1}=i\mid X_t=j)$ |
-| $O^{(n)}\in\mathbb{R}^{D\times K}$ | column-stochastic | $O^{(n)}_{dk}=P(Y_t^{(n)}=d\mid X_t=k)$ |
-| $\pi\in\mathbb{R}^{K}$ | probability vector | $P(X_t=k)=\pi_k$ (stationary) |
+Dynamics use the **column-stochastic / right-eigenvector** convention:
 
-Dynamics use the **right-eigenvector / column-stochastic** convention
-($T$ acts on the left of the column vector $\pi$):
-
-$$
+```math
 \pi = T\pi,\qquad \mathbf{1}^\top\pi = 1.
-$$
+```
 
-In code, $\pi$ is obtained from `HMM.random` / `from_matrices` as the
-stationary distribution of $T$ (unless supplied explicitly).
+In NumPy this is `T @ pi`. Stationarity is how the library obtains $\pi$
+from $T$ unless an explicit $\pi$ is supplied.
 
-> **Paper note.**
-> [Brinkmann et al., 2025](../references.md#ref-brinkmann2025) defines the
-> same column-stochastic $T$ and the matching Form-2 map
-> (with $T\pi$ and $T^\top$), but in a few places writes the
-> **row**-stochastic stationary identity $\pi^\top T=\pi^\top$.
-> With this library’s $T$, that identity is incorrect; use $\pi=T\pi$.
-> Implementations and experiments follow $\pi=T\pi$
-> (`T @ pi`), not the printed row-vector equation.
+> **Paper note.** Brinkmann et al. (2025) define the same column-stochastic
+> $T$ and Form-2 map, but a few places print the row-stochastic identity
+> $\pi^\top T=\pi^\top$. With this library’s $T$, use $\pi=T\pi$ only.
 
-### Generative assumptions
+---
 
-1. **Shared chain.** All channels share the same $X_{1:m}$.
-2. **Conditional independence across channels.** Given $X_t=k$,
+## Why this model
 
-$$
+A classical univariate HMM has one emission matrix $O$. Here there are
+**$N$ views** of the same latent dynamics. That structure is the reason
+coupled CPD / BCD methods exist: channels share $T$ and $\pi$, but each
+has its own $O^{(n)}$. When single-channel emissions are ambiguous
+(overlapping columns), other channels can still constrain the shared
+chain.
+
+The learning problem is: given multi-channel sequences
+$`Y_{1:m}^{(1)},\ldots,Y_{1:m}^{(N)}`$ (or their empirical JPTs), recover
+$(\hat T,\{\hat O^{(n)}\},\hat\pi)$ **up to a global state permutation**.
+
+Two families of methods:
+
+| Family | Input | Criterion |
+|--------|-------|-----------|
+| CPD / BCD | empirical JPTs $\widehat{P}^{(n)}$ | reconstruct third-order moments under HMM structure |
+| Baum–Welch | raw sequences | maximise $`P(Y_{1:m}^{(1:N)})`$ |
+
+See [solvers overview](../solvers/overview.md).
+
+---
+
+## Generative assumptions
+
+1. **Markov chain.** $`P(X_{t+1}\mid X_{1:t})=P(X_{t+1}\mid X_t)`$, governed by $T$.
+2. **Shared chain.** All channels observe the same $`X_{1:m}`$.
+3. **Emission conditional independence across channels.** Given $`X_t=k`$,
+
+```math
 P\bigl(Y_t^{(1)},\ldots,Y_t^{(N)}\mid X_t=k\bigr)
 =
 \prod_{n=1}^{N}
 O^{(n)}\bigl(Y_t^{(n)}\mid k\bigr).
-$$
+```
 
-3. **Emission independence across time** given the chain (standard HMM).
+4. **Emission conditional independence across time** given the chain
+   (standard HMM).
 
-These are exactly the assumptions used by the multistream Baum–Welch mode
-and by the coupled CPD methods (shared $T$, per-channel $O^{(n)}$).
+These are exactly the assumptions used by multistream Baum–Welch and by
+coupled CPD methods.
 
-## Joint distribution of a short window
+---
 
-For a single channel, the three-step joint over consecutive observations
-is the [JPT](jpt.md). Conditioning on the middle state $X_t=k$ gives
+## Short-window joints and CPD
 
-$$
+For one channel, three consecutive observations have joint law
+
+```math
+P_{abc}
+=
+P(Y_{t-1}=a,\, Y_t=b,\, Y_{t+1}=c).
+```
+
+Conditioning on the middle state $`X_t=k`$ and using conditional
+independence of the three observations given $`X_t`$ yields
+
+```math
 \begin{aligned}
 &P(Y_{t-1}=a,\, Y_t=b,\, Y_{t+1}=c) \\
 &\quad=
@@ -92,31 +113,39 @@ P(Y_{t-1}=a\mid X_t=k)\,
 O[b,k]\,
 P(Y_{t+1}=c\mid X_t=k).
 \end{aligned}
-$$
+```
 
-The backward/forward one-step conditionals are encoded by the Form-2 CPD
-factors $A$ and $C=OT$; see [CPD](cpd.md).
+That sum is a **weighted rank-$K$ CPD** of the [JPT](jpt.md). The
+backward / forward conditionals become Form-2 factors $A$ and $C=OT$;
+see [CPD](cpd.md).
 
-## Synthetic generation knobs
+---
 
-`HMM.random(K, D, N, epsilon=…, emission_spread=…)` builds a random model:
+## Synthetic generation
 
-$$
+`HMM.random(K, D, N, epsilon=…, emission_spread=…)` builds a random model.
+
+### Transitions
+
+```math
 T = \psi\bigl(I_K + \varepsilon\, |Z|\bigr),
 \qquad Z_{ij}\sim\mathcal{N}(0,1),
-$$
+```
 
-where $\psi$ is column-stochastic projection. Smaller $\varepsilon$
-means stickier self-transitions (slower mixing). Half-normal $|Z|$ has
-heavier tails than $\mathrm{Unif}[0,1]$, so self-loops differ more across
-states after normalisation.
+where $\psi$ is column-stochastic projection. Smaller $\varepsilon$ means
+stickier self-transitions (slower mixing). Half-normal $|Z|$ produces
+heavier-tailed off-diagonals than $\mathrm{Unif}[0,1]$, so self-loop
+strengths differ more across states after normalisation.
 
-Emissions are Gaussian-like bumps on $\{1,\ldots,D\}$, with
-`emission_spread` controlling bump separation. Higher spread $\Rightarrow$
-more identifiable states; low spread is the hard regime where coupling
-$T$ across channels helps most.
+### Emissions
 
-## Sampling
+Discrete columns are Gaussian-like bumps on $\{1,\ldots,D\}$. The knob
+`emission_spread` narrows those bumps at fixed, evenly spaced means
+(higher spread ⇒ more identifiable states). Continuous constructions
+expose means $`\{\mu_k\}`$ and signal width $`\sigma_{\mathrm{sig}}`$ directly;
+see [emission geometry](emission_difficulty.md).
+
+### Sampling
 
 ```python
 from hmm_lib import HMM, sample_hmm
@@ -125,19 +154,28 @@ hmm = HMM.random(K=4, D=30, N=5, epsilon=0.1, emission_spread=2.0)
 data = sample_hmm(hmm, m=100_000)   # list of N arrays, each length m
 ```
 
-`sample_hmm` draws one shared state sequence and independent emissions per
-channel. Analytical ground-truth JPTs are available via
-`hmm.true_jpt(n)` (same as Form-2 reconstruction).
+`sample_hmm` draws one shared state path and independent emissions per
+channel. Analytical JPTs: `hmm.true_jpt(n)` (Form-2 reconstruction).
 
-## Learning problem (high level)
+---
 
-Given multi-channel sequences (or their empirical JPTs), recover
-$(\hat T, \{\hat O^{(n)}\}, \hat\pi)$ up to a global state permutation.
-This library offers:
+## Identifiability up to permutation
 
-- **CPD / BCD family** — fit third-order moments (JPTs) with shared-$T$
-  structure of varying hardness ([solvers](../solvers/overview.md));
-- **Baum–Welch** — maximize sequence likelihood under the product-emission
-  HMM ([details](../solvers/baum_welch.md)).
+State labels are arbitrary: any permutation matrix $P$ gives an
+equivalent model via $T\mapsto PTP^\top$, $O^{(n)}\mapsto O^{(n)}P$,
+$\pi\mapsto P^\top\pi$. Evaluation therefore **aligns** estimates to
+ground truth before reporting errors
+([permutation matching](../permutation_matching.md),
+[norms](../math/norms.md)).
 
-Next: [Joint probability tensors](jpt.md).
+---
+
+## Where to go next
+
+| Topic | Page |
+|-------|------|
+| Symbols | [Notation](notation.md) |
+| Emission difficulty | [Emission geometry](emission_difficulty.md) |
+| Moment tensors | [JPT](jpt.md) |
+| Factorisation | [CPD](cpd.md) |
+| Algorithms | [Solvers](../solvers/overview.md) |

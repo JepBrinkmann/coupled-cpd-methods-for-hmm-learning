@@ -1,7 +1,7 @@
 # Quick start
 
-End-to-end: synthesize an HMM, sample sequences, build empirical JPTs,
-fit several solvers, score errors.
+**Synthesize an HMM → sample → build JPTs → fit solvers → score errors.**
+CPD-family methods take empirical JPTs; Baum–Welch takes raw sequences.
 
 ```python
 from hmm_lib import HMM, sample_hmm, JPTBuilder
@@ -42,6 +42,15 @@ HMM.random  →  sample_hmm  →  JPTBuilder.empirical_set  →  solver.fit
                               FitResult → hmm_error / jpt_error
 ```
 
+What each stage means mathematically:
+
+| Stage | Theory |
+|-------|--------|
+| `HMM.random` | [HMM](../theory/hmm.md), [emission geometry](../theory/emission_difficulty.md) |
+| `sample_hmm` / JPT | [JPT](../theory/jpt.md) |
+| CPD solvers | [CPD](../theory/cpd.md), [solvers](../solvers/overview.md) |
+| `hmm_error` | [norms](../math/norms.md), [permutation](../permutation_matching.md) |
+
 ## Demo CLI
 
 ```bash
@@ -51,4 +60,4 @@ python tests/demos/test_pipeline.py --save
 Interactive twin: `tests/demos/demo_pipeline.ipynb`.
 
 More: [API](api.md), [solvers](../solvers/overview.md),
-[experiments](experiments.md).
+[experiments](experiments.md), [docs index](../README.md).

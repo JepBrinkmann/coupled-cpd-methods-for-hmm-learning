@@ -103,6 +103,6 @@ plus anchors used by the rest of these docs. Cite as
 
 17. <a id="ref-duchi2008"></a>
     J. Duchi, S. Shalev-Shwartz, Y. Singer, and T. Chandra, “Efficient
-    projections onto the $\ell_1$-ball for learning in high dimensions,”
+    projections onto the $`\ell_1`$-ball for learning in high dimensions,”
     in *ICML*, 2008. (Exact Euclidean simplex projection used in
     `proj_simplex`.)

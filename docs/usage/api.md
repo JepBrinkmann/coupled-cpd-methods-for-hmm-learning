@@ -1,7 +1,8 @@
 # API reference
 
-High-level map of public surfaces. For math and algorithms see
-[theory](../theory/notation.md) and [solvers](../solvers/overview.md).
+**Public surfaces of `hmm_lib`.** For the math and algorithms behind
+these calls, see the [theory wiki](../README.md) and
+[solvers overview](../solvers/overview.md).
 
 ## Top-level (`hmm_lib`)
 
@@ -29,6 +30,8 @@ Other solvers: `from hmm_lib.solvers import …`.
 | `HMM.from_matrices(T, O, pi=None)` | Wrap / project matrices; `pi=None` → stationary |
 | `true_jpt(n)` | Analytical Form-2 JPT for channel `n` |
 
+Theory: [HMM](../theory/hmm.md), [emission geometry](../theory/emission_difficulty.md).
+
 ### `sample_hmm(hmm, m)`
 
 Draw length-`m` sequences: list of $N$ integer arrays.
@@ -43,6 +46,8 @@ Draw length-`m` sequences: list of $N$ integer arrays.
 | `JPTBuilder.empirical_set(data, D=…)` | Count triples → normalized JPTs |
 | `JPTBuilder.analytical_set_from_hmm(hmm)` | Ground-truth JPTs |
 | `JPTBuilder.from_OTpi` / `from_factors` / `from_hmm` | Single-channel analytical |
+
+Theory: [JPT](../theory/jpt.md).
 
 ---
 
@@ -74,7 +79,7 @@ Per-method parameters: [solvers docs](../solvers/overview.md).
 | `T`, `O`, `pi` | Estimates |
 | `loss_history` | Optional reconstruction loss curve |
 | `jpt_recon_history` | Optional per-iter reconstructed JPTs |
-| `T_delta_history` | $\|T-T_{\mathrm{prev}}\|_F$ |
+| `T_delta_history` | $`\|T-T_{\mathrm{prev}}\|_F`$ |
 | `n_iter`, `converged`, `elapsed_s` | Run metadata |
 | `to_hmm()` | Wrap as `HMM` |
 
@@ -86,9 +91,13 @@ Per-method parameters: [solvers docs](../solvers/overview.md).
 
 | Function | Role |
 |----------|------|
-| `frob_rel(A, B)` | $\|A-B\|_F/\|A\|_F$ |
+| `frob_rel(A, B)` | $`\|A-B\|_F/\|A\|_F`$ |
 | `hmm_error(true_hmm, result)` | Paper $C(T)$, $C(O)$, total |
 | `jpt_error(…)` | Relative JPT reconstruction error |
+| `overlap_norm_metric(O)` | Frobenius column-overlap $\phi(O)$ |
+| `emission_overlap_score(O)` | Mean off-diagonal cosine |
+
+Theory: [norms](../math/norms.md), [emission geometry](../theory/emission_difficulty.md).
 
 ### HMM ↔ CPD / JPT
 
@@ -98,6 +107,8 @@ Per-method parameters: [solvers docs](../solvers/overview.md).
 | `cpd_factors_to_hmm(lam, B, C)` | Recover $(T,O,\pi)$ |
 | `reconstruct_jpt_from_OTpi(O, T, pi)` | Analytical JPT |
 | `total_jpt_mismatch` / `normalized_jpt_mismatch` | Frobenius sums |
+
+Theory: [CPD](../theory/cpd.md).
 
 ### Math / CPD ops
 
@@ -109,6 +120,8 @@ Per-method parameters: [solvers docs](../solvers/overview.md).
 | `cpd_reconstruct_lambda` | Weighted CP reconstruct |
 | `DEFAULT_COUPLED_ALPHA` | `0.95` |
 
+Theory: [projections](../math/projections.md), [tensor ops](../math/tensor_ops.md).
+
 ### Permutation
 
 | Function | Role |
@@ -118,12 +131,12 @@ Per-method parameters: [solvers docs](../solvers/overview.md).
 | `reconcile_uncoupled_channels` | Post-hoc Uncoupled merge |
 | `TRANSITION_PERM_METHODS` | `brute`, `hungarian`, `qap`, `spectral` |
 
-See [permutation_matching.md](../permutation_matching.md).
+See [permutation matching](../permutation_matching.md).
 
 ### Bounds & plotting
 
-- `compute_bound`, `compare_to_bound`, … in `utils.bounds`
-- Plot helpers: `from hmm_lib.utils.plot.figures import plot_hmm, plot_hmm_comparison, …`
+- `compute_bound`, `compare_to_bound`, … in `utils.bounds` / metrics
+- Plot helpers: `from hmm_lib.utils.plot.figures import plot_hmm, plot_hmm_comparison, plot_emission_spread_gallery, …`
   (not always re-exported from `utils.__init__`)
 
 ### Other modules
@@ -132,3 +145,4 @@ See [permutation_matching.md](../permutation_matching.md).
 |--------|------|
 | `utils.mirror_descent` | Exponentiated-gradient simplex steps |
 | `utils.jpt_smoothing` | Optional Dirichlet smoothing of empirical JPTs |
+| `utils.emissions.continuous` | Continuous means / $\sigma$ / binning |

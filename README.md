@@ -8,28 +8,9 @@ from joint probability tensors (JPTs) via Canonical Polyadic Decomposition
 
 ```
 hmm_lib/                  Core library
-├── core/
-│   ├── hmm/              HMM model + sampling
-│   └── jpt/              JPT types, builder, unfold
-├── solvers/
-│   ├── cpd/              Uncoupled / Coupled / *_BCD_CPD variants
-│   └── em/               BaumWelch
-└── utils/
-    ├── math/             projections, Khatri–Rao, mirror descent
-    ├── metrics/          FitResult, errors, theoretical bounds
-    ├── matching/         permutation / channel alignment
-    ├── jpt/              HMM↔CPD factors, smooth / sharpen
-    ├── emissions/        continuous Gaussians, obs denoise
-    ├── cpd/              ALS ops
-    └── plot/             figures + shared style
-
-tests/
-├── common/               Shared sweep utilities (sweep_common.py)
-├── sweeps/               Parameter sweeps (K, D, N, m, ε, spread, λ_T, …)
-├── demos/                End-to-end demo (test_pipeline.py)
-├── analysis/             JPT convergence study, multi-seed benchmarks
-├── notebooks/            Theory / method notebooks (+ nb_util bootstrap)
-└── output/               Generated figures
+docs/                     Theory wiki (math story behind the code)
+notebooks/                Interactive tutorials (+ nb_util)
+tests/                    Sweeps, demos, analysis, generated output
 ```
 
 Preferred install (puts `hmm_lib` on the kernel path permanently)::
@@ -39,11 +20,11 @@ pip install -e .
 ```
 
 Notebooks also self-bootstrap via `tests/_bootstrap.py` when the cwd is
-somewhere under the repo (so `from tests...` works without a prior
-`PYTHONPATH`).
+somewhere under the repo (so `from notebooks...` / `from tests...` work
+without a prior `PYTHONPATH`).
 
 See [tests/README.md](tests/README.md) for sweep and analysis commands, and
-[tests/notebooks/README.md](tests/notebooks/README.md) for Jupyter notebooks
+[notebooks/README.md](notebooks/README.md) for Jupyter notebooks
 (LaTeX math + inline plots + a PNG results gallery).
 
 **Full documentation** (theory, solver math, API, usage) lives in
@@ -58,12 +39,12 @@ one transition matrix $T$ and stationary $\pi$, but each channel has its
 own emission matrix $O^{(n)}$. Empirical 3-way JPTs $P^{(n)}$ admit a
 **weighted** rank-$K$ CPD
 
-$$
+```math
 P^{(n)}
 \approx [[\lambda;\, A^{(n)}, B^{(n)}, C^{(n)}]]
 = \sum_{k=1}^{K} \lambda_k\,
   A^{(n)}_{:k}\otimes B^{(n)}_{:k}\otimes C^{(n)}_{:k},
-$$
+```
 
 with $\lambda=\pi$ scaling the rank-1 terms. HMM structure:
 $B^{(n)}=O^{(n)}$, $C^{(n)}\approx O^{(n)} T$, and $A^{(n)}$ the Form-2
@@ -91,9 +72,18 @@ sequences / JPTs
 
 ### UncoupledCPD
 
-Fit each channel independently with plain CP-ALS on $P^{(n)} \approx [[\lambda; A,B,C]]$.
-HMM parameters are recovered **after** fitting ($T^{(n)} \approx \mathrm{pinv}(B)C$,
-$O^{(n)} = B$), then permutations are reconciled across channels.
+Fit each channel independently with plain CP-ALS:
+
+```math
+P^{(n)} \approx [\![\lambda; A,B,C]\!],
+\quad
+T^{(n)} \approx \mathrm{pinv}(B)C,
+\quad
+O^{(n)} = B.
+```
+
+HMM parameters are recovered **after** fitting, then permutations are
+reconciled across channels.
 
 - **Coupling:** none during optimization
 - **Use as:** baseline that ignores the shared-$T$ structure until the end
@@ -102,9 +92,13 @@ $O^{(n)} = B$), then permutations are reconciled across channels.
 
 Soft coupling. Each outer iteration, for every channel:
 
-1. **A** ← project$\bigl(\alpha\cdot A_{\mathrm{ALS}} + (1-\alpha)\cdot\mathrm{Form2}(B,T,\pi)\bigr)$
-2. **B** ← project$(B_{\mathrm{ALS}})$ (this is $O^{(n)}$)
-3. **C** ← project$\bigl(\alpha\cdot C_{\mathrm{ALS}} + (1-\alpha)\cdot B T\bigr)$
+```math
+\begin{aligned}
+A &\leftarrow \psi\bigl(\alpha\, A_{\mathrm{ALS}} + (1-\alpha)\,\mathrm{Form2}(B,T,\pi)\bigr), \\
+B &\leftarrow \psi(B_{\mathrm{ALS}}), \\
+C &\leftarrow \psi\bigl(\alpha\, C_{\mathrm{ALS}} + (1-\alpha)\, B T\bigr).
+\end{aligned}
+```
 
 Then form per-channel $T^{(n)} \approx \mathrm{pinv}(B)C$, align permutations,
 and set the shared $T$ to a **ρ-momentum average** of those estimates.
@@ -117,10 +111,10 @@ and set the shared $T$ to a **ρ-momentum average** of those estimates.
 Same soft **A / B / C** loop as `CoupledCPD`, but the $T$ step is a **single
 stacked nonnegative least-squares** solve across channels
 
-$$
+```math
 \min_T \bigl\| C_{\mathrm{stack}} - B_{\mathrm{stack}} T \bigr\|_F
 \quad\text{(column-wise NNLS)}
-$$
+```
 
 instead of averaging $\mathrm{pinv}(B)C$. Optional ρ-momentum and λ_T
 shrinkage toward $I_K$.
@@ -141,9 +135,13 @@ They differ only in the **block solvers** used for $O$ and $T$.
 
 #### PINV_BCD_CPD
 
-- **O block:** mode-2 ALS with $A=\mathrm{Form2}(O,T,\pi)$, $C=OT$
-- **T block:** closed-form stacked pseudoinverse $T \leftarrow \mathrm{pinv}(O_{\mathrm{stack}})\,C_{\mathrm{stack}}$
-- Optional λ_T Tikhonov shrink toward $I_K$, optional Nesterov momentum
+- **O block:** mode-2 ALS with Form-2 $A$ and $C=OT$
+- **T block:** closed-form stacked pseudoinverse
+- Optional `λ_T` Tikhonov shrink toward $I_K$, optional Nesterov momentum
+
+```math
+T \leftarrow \mathrm{pinv}(O_{\mathrm{stack}})\,C_{\mathrm{stack}}
+```
 
 Main hard-coupled baseline. Fast $T$ step; can be unstable when emissions
 overlap (low emission spread).
@@ -166,11 +164,15 @@ LS vs mirror steps.
 
 Hardest structural form of the CPD:
 
-$$
+```math
 A = B G,\qquad B = O,\qquad C = B H
-$$
+```
 
-with $G = \mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1}$ and $H = T$.
+with
+```math
+G = \mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1},
+\qquad H = T.
+```
 Per channel: α-blend modes 1 and 3 toward that structure, then a mode-2 block
 for $B$; then stacked **NNLS** for shared $T$.
 
@@ -246,20 +248,19 @@ Compare solvers on one synthetic HMM and save diagnostic plots:
 python tests/demos/test_pipeline.py --save
 # CPD only (skip BW):
 python tests/demos/test_pipeline.py --save --m-baum-welch 0
-# Multistream BW on full -m; independent BW capped at 50k:
-python tests/demos/test_pipeline.py --save --m-baum-welch 50000
-# Multistream only, or switch indep backend:
-python tests/demos/test_pipeline.py --save --m-baum-welch 50000 \
-  --bw-mode multistream
-python tests/demos/test_pipeline.py --save --m-baum-welch 50000 \
-  --bw-mode independent --bw-backend hmmlearn
+# Multistream + independent BW (both use full -m unless capped):
+python tests/demos/test_pipeline.py --save --bw-mode both
+# Independent only, optionally capped / hmmlearn backend:
+python tests/demos/test_pipeline.py --save --bw-mode independent \
+  --m-baum-welch 50000 --bw-backend hmmlearn
 ```
 
 Interactive twin with inline plots: `tests/demos/demo_pipeline.ipynb`.
 
-Default `--bw-mode both` runs `BW_multistream` (full `-m`) and
-`BW_independent` (capped by `--m-baum-welch`).  Multistream sample cap:
-`--m-bw-multistream`.
+Default `--bw-mode multistream` runs `BW_multistream` on the same sample
+budget as `-m`.  Cap with `--m-bw-multistream`; skip all BW with
+`--m-baum-welch 0`.  Independent/joint modes use `--m-baum-welch` as their
+sample cap (default: same as `-m`).
 
 `PINV_BCD_CPD` and `Structured_BCD_CPD` use **cold start** by default.
 Pass `--hard-warm-start` to initialize them from the Coupled fit.
@@ -311,7 +312,7 @@ python -m tests.analysis.jpt_noise_tensors --m 2000000 --snr-values 100 10 1 0.5
 Output: `tests/output/analysis/jpt_noise_tensors.png`.
 
 Walkthrough (HMM data + samples + gallery + recovery):
-[`tests/analysis/nb_jpt_samples_and_noise.ipynb`](tests/analysis/nb_jpt_samples_and_noise.ipynb).
+[`notebooks/experiments/jpt_sampling_and_noise.ipynb`](notebooks/experiments/jpt_sampling_and_noise.ipynb).
 
 ## Noise recovery (`jpt_noise_recovery`)
 

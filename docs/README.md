@@ -1,19 +1,49 @@
-# Documentation
+# Documentation wiki
 
-Mathematical background and library guide for **hmm_lib**: multivariate
-Hidden Markov Model (HMM) learning from joint probability tensors (JPTs)
-via Canonical Polyadic Decomposition (CPD), plus a Baum–Welch baseline.
+Mathematical and algorithmic background for **hmm_lib**: learning
+multichannel Hidden Markov Models from joint probability tensors (JPTs)
+via Canonical Polyadic Decomposition (CPD), with Baum–Welch as a
+likelihood baseline.
 
-Start with [theory](theory/notation.md) for the math, or
-[usage](usage/quickstart.md) to run code.
+**Audience.** Scientists and engineers who want the math story behind the
+code, or who need to use the library without reading every source file.
 
-**Math rendering.** Equations use GitHub-flavored `$…$` / `$$…$$` LaTeX
-([docs](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/writing-mathematical-expressions)).
-They render on GitHub; Cursor’s Markdown preview may show raw TeX.
+**How to read.** Start with the [story below](#the-story-in-one-page), then
+open the theory pages in order. Solver pages assume that background.
+Usage pages are practical entry points.
 
-**Citations.** Full bibliography: [references.md](references.md)
-(paper list from
-[Brinkmann et al., 2025](references.md#ref-brinkmann2025)).
+**Citations.** [references.md](references.md).
+
+---
+
+## The story in one page
+
+1. **Model.** A multichannel discrete HMM has one shared hidden Markov
+   chain $(T,\pi)$ and per-channel categorical emissions $O^{(n)}$.
+   See [HMM](theory/hmm.md).
+
+2. **Moment.** Three consecutive observations on one channel have joint
+   law $P\in\mathbb{R}^{D\times D\times D}$ (a **JPT**). Empirically,
+   count overlapping triples from a length-$m$ sequence to get
+   $\widehat{P}$. See [JPT](theory/jpt.md).
+
+3. **Structure.** Under the HMM, $P$ admits an exact **weighted rank-$K$
+   CPD** whose factors are functions of $(O,T,\pi)$ (Form 2), with
+   weights $\lambda=\pi$. See [CPD](theory/cpd.md).
+
+4. **Learning.** CPD-family solvers fit empirical JPTs (with soft or hard
+   sharing of $T$ across channels). Baum–Welch instead maximises sequence
+   likelihood. See [solvers overview](solvers/overview.md).
+
+5. **Difficulty.** Emission means and signal variance set geometry
+   $\kappa=\sigma/\Delta\mu$; Frobenius column overlap $\phi(O)$ scores
+   how confusable the states are. See
+   [emission geometry](theory/emission_difficulty.md).
+
+6. **Evaluation.** After aligning state labels, report relative Frobenius
+   errors $C(T)$, $C(O)$, $`C_{\mathrm{total}}`$. See
+   [norms](math/norms.md) and
+   [permutation matching](permutation_matching.md).
 
 ---
 
@@ -21,48 +51,51 @@ They render on GitHub; Cursor’s Markdown preview may show raw TeX.
 
 | Page | Contents |
 |------|----------|
-| [Notation](theory/notation.md) | Symbols, shapes, conventions |
+| [Notation](theory/notation.md) | Symbols and conventions |
 | [HMM](theory/hmm.md) | Multivariate discrete HMM |
-| [JPT](theory/jpt.md) | Joint tensors, $\lambda=\pi$, sampling floor |
-| [CPD](theory/cpd.md) | Rank-$K$ CPD, Form-2 $A$ via Bayes |
+| [Emission geometry](theory/emission_difficulty.md) | Means, $\sigma$, $\kappa$, noise, $\phi$ |
+| [JPT](theory/jpt.md) | Joint tensors, sampling floor |
+| [CPD](theory/cpd.md) | Weighted CPD, Form 2, ALS bookkeeping |
 
 ## Math utilities
 
 | Page | Contents |
 |------|----------|
-| [Norms & errors](math/norms.md) | Frobenius norm, paper metrics, floor |
-| [Projections](math/projections.md) | Simplex / column-stochastic |
+| [Norms & errors](math/norms.md) | Frobenius norms, paper metrics, floors |
+| [Projections](math/projections.md) | Simplex / column-stochastic maps |
 | [Tensor ops](math/tensor_ops.md) | Unfolding, Khatri–Rao, ALS |
 
 ## Solvers
 
 | Page | Contents |
 |------|----------|
-| [Overview](solvers/overview.md) | Taxonomy and comparison |
-| [UncoupledCPD](solvers/uncoupled.md) | Independent CP-ALS |
+| [Overview](solvers/overview.md) | Taxonomy and when to use which method |
+| [Combo taxonomy](solvers/combo_taxonomy.md) | Fit × coupling (1–5 / a–f), layout, staged experiments |
+| [UncoupledCPD](solvers/uncoupled.md) | Independent CP-ALS per channel |
 | [CoupledCPD](solvers/coupled.md) | Soft $\alpha$-blend (paper method) |
 | [Coupled ALS+NNLS](solvers/coupled_als_nnls.md) | Soft factors, joint NNLS $T$ |
 | [Hard BCD](solvers/hard_bcd.md) | PINV / NNLS / Mirror |
 | [Structured BCD](solvers/structured.md) | $A=BG$, $C=BH$ |
-| [Baum–Welch](solvers/baum_welch.md) | Classical EM |
+| [Baum–Welch](solvers/baum_welch.md) | Classical EM baseline |
 
-## Usage & API
+## Usage
 
 | Page | Contents |
 |------|----------|
-| [Installation](usage/installation.md) | Environment |
-| [Quick start](usage/quickstart.md) | End-to-end example |
-| [API reference](usage/api.md) | Core, solvers, utils |
+| [Installation](usage/installation.md) | Environment setup |
+| [Quick start](usage/quickstart.md) | Minimal end-to-end example |
+| [API map](usage/api.md) | Module guide |
 | [Experiments](usage/experiments.md) | Demos, sweeps, notebooks |
 
-## Other notes
+## Other
 
-| Note | Contents |
+| Page | Contents |
 |------|----------|
-| [Permutation matching](permutation_matching.md) | Cross-channel $T$ alignment |
-| [References](references.md) | Bibliography (paper + extras) |
+| [Permutation matching](permutation_matching.md) | Aligning state labels via $T$ |
+| [References](references.md) | Bibliography |
 
 Paper PDF:
 [`A Novel Hidden Markov Model Learning Method Using Coupled Canonical Polyadic Decomposition.pdf`](A%20Novel%20Hidden%20Markov%20Model%20Learning%20Method%20Using%20Coupled%20Canonical%20Polyadic%20Decomposition.pdf).
 
-Interactive notebooks: [`tests/notebooks/`](../tests/notebooks/README.md).
+Interactive tutorials (pipeline `00`–`03` + `experiments/`):
+[`notebooks/`](../notebooks/README.md).

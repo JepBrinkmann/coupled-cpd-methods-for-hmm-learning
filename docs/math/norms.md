@@ -1,42 +1,64 @@
 # Norms and error metrics
 
-Code: [`hmm_lib/utils/metrics.py`](../../hmm_lib/utils/metrics.py),
-[`hmm_lib/utils/hmm_jpt.py`](../../hmm_lib/utils/hmm_jpt.py).
+**Almost every loss and score in this project is a Frobenius distance**,
+often normalised by $`\|\,\cdot\,\|_F`$ of a reference. Paper HMM error
+$C(T)$, $C(O)$, $`C_{\mathrm{total}}`$ is relative Frobenius after
+permutation alignment. JPT residuals and sampling floors use the same
+norm on tensors.
+
+Code: [`hmm_lib/utils/metrics/`](../../hmm_lib/utils/metrics/),
+[`hmm_lib/utils/jpt/hmm_jpt.py`](../../hmm_lib/utils/jpt/hmm_jpt.py).
+
+---
 
 ## Frobenius norm
 
-For a matrix or tensor $X$, the **Frobenius norm** is the Euclidean
-norm of all entries:
+For a matrix or tensor $X$,
 
-$$
+```math
 \|X\|_F
 =
 \sqrt{\sum_{i_1,\ldots,i_d} X_{i_1\ldots i_d}^{\,2}}
 =
 \sqrt{\mathrm{vec}(X)^\top\mathrm{vec}(X)}.
-$$
+```
 
 In NumPy: `np.linalg.norm(X.ravel())` (or `np.linalg.norm(X, 'fro')` for
-matrices). Natural $\ell_2$ distance on tensors as vectors.
+matrices). It is the Euclidean $`\ell_2`$ norm treating the array as a
+vector—natural for least-squares CPD.
 
 ### Where it appears
 
-- CPD least-squares: $\min \|P - [\![\lambda;A,B,C]\!]\|_F$
-  ([Kolda & Bader, 2009](../references.md#ref-kolda2009)).
-- ALS blocks: $\min_X \|P_{(n)} - X(V\odot W)^\top\|_F^2$.
-- Shared-$T$ blocks: $\min_T \|C_{\mathrm{stack}} - O_{\mathrm{stack}} T\|_F$.
-- Fit quality and permutation costs.
+| Context | Expression |
+|---------|------------|
+| CPD least-squares | $`\min \|P - [\![\lambda;A,B,C]\!]\|_F`$ |
+| ALS blocks | $`\min_X \|P_{(n)} - X(V\odot W)^\top\|_F^2`$ |
+| Shared-$T$ blocks | $`\min_T \|C_{\mathrm{stack}} - O_{\mathrm{stack}} T\|_F`$ |
+| Permutation cost | $`\|T_{\mathrm{ref}} - T_{\mathrm{cand}}[\mathrm{perm},\mathrm{perm}]\|_F`$ |
+| Emission overlap $\phi$ | $`\|G-I\|_F`$ on the cosine Gram ([emission geometry](../theory/emission_difficulty.md)) |
+
+---
 
 ## Relative Frobenius error
 
-`frob_rel(A, B)` implements $\|A - B\|_F / \|A\|_F$.
+`frob_rel(A, B)` implements
 
-## Paper HMM error (Eq. 1)
+```math
+\frac{\|A - B\|_F}{\|A\|_F}.
+```
+
+Scale-free comparison of matrices / tensors of comparable magnitude.
+Used for JPT floors, reconstruction curves, and as a building block of
+paper metrics.
+
+---
+
+## Paper HMM error
 
 `hmm_error(true_hmm, result)` aligns state labels then reports
 ([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)):
 
-$$
+```math
 \begin{aligned}
 C(T)
 &=
@@ -52,36 +74,54 @@ C_{\mathrm{total}}
 &=
 C(T) + C(O).
 \end{aligned}
-$$
+```
 
-Optional $C(\pi)$ with `include_pi=True`. Evaluation alignment
-(`align_fit_result`) is separate from internal cross-channel $T$-matching
-([permutation matching](../permutation_matching.md)).
+Optional $C(\pi)$ with `include_pi=True`.
+
+**Alignment for evaluation** (`align_fit_result`) is separate from
+**internal** cross-channel $T$-matching during coupled / BCD iteration.
+See [permutation matching](../permutation_matching.md).
+
+Typical reporting: median / IQR of $`C_{\mathrm{total}}`$ over random
+seeds at fixed $(K,D,N,m,\varepsilon,\mathrm{spread})$.
+
+---
 
 ## JPT mismatch
 
-$$
+```math
 \begin{aligned}
 \mathrm{total\_mismatch}
 &=
-\sum_n \|\hat P^{(n)} - P_{\mathrm{rec}}^{(n)}\|_F,
+\sum_n \|\widehat{P}^{(n)} - P_{\mathrm{rec}}^{(n)}\|_F,
 \\
 \mathrm{normalized\_mismatch}
 &=
-\frac{\sum_n \|\hat P_{\mathrm{ref}}^{(n)} - P_{\mathrm{other}}^{(n)}\|_F}
-     {\sum_n \|\hat P_{\mathrm{ref}}^{(n)}\|_F}.
+\frac{\sum_n \|P_{\mathrm{ref}}^{(n)} - P_{\mathrm{other}}^{(n)}\|_F}
+     {\sum_n \|P_{\mathrm{ref}}^{(n)}\|_F}.
 \end{aligned}
-$$
+```
 
 `jpt_error` wraps relative JPT reconstruction error for a fitted model.
+Logged solver curves typically use Form-2 reconstruction
+`reconstruct_jpt_from_OTpi` with $\lambda=\pi$
+([CPD](../theory/cpd.md)).
+
+---
 
 ## Sampling floor
 
-$$
-\frac{\|\hat P^{(m)} - P\|_F}{\|P\|_F}
-$$
+```math
+\frac{\|\widehat{P}^{(m)} - P\|_F}{\|P\|_F}
+```
 
 decreases with $m$ but stays positive. A structured rank-$K$ fit can sit
-**closer to $P$** than $\hat P$ (denoising) while the residual to
-$\hat P$ sits near that floor. How to read the demo panels:
-[JPT — sampling floor and convergence](../theory/jpt.md#sampling-floor-and-convergence).
+**closer to $P$** than $\widehat{P}$ (denoising) while the residual to
+$\widehat{P}$ sits near that floor.
+
+How to read the two-panel demo plots:
+[JPT — sampling floor](../theory/jpt.md#sampling-floor-and-convergence).
+
+With observation noise $`\sigma_n>0`$ against a clean scoring model, an
+additional **bias floor** remains as $m\to\infty$
+([emission geometry](../theory/emission_difficulty.md)).

@@ -1,58 +1,61 @@
 # Structured_BCD_CPD
 
-Code: [`hmm_lib/solvers/structured_bcd_cpd.py`](../../hmm_lib/solvers/structured_bcd_cpd.py).
+**Hybrid between CoupledCPD and Form-2 BCD.** Like Form-2 BCD it only
+**stores** $(O^{(n)},T,\pi)$ and uses the same hard stacked-NNLS $T$
+block as `NNLS_BCD_CPD`. Unlike Form-2 BCD, the $O$ block first builds
+ephemeral $A,C$ with $\alpha$-blended ALS on $P_{(1)}$ and $P_{(3)}$
+(Coupled-style), then updates $B=O$ on $P_{(2)}$. Not free-factor CPD:
+$A,C$ are discarded after each channel's fit pass.
 
-Hard shared-$T$ BCD with the **strongest Form-2 factor structure**:
-emissions $B=O$ generate $A$ and $C$ through fixed maps involving
-$T$ and $\pi$.
+Code: [`hmm_lib/solvers/cpd/structured_bcd.py`](../../hmm_lib/solvers/cpd/structured_bcd.py).
+
+---
 
 ## Structural model
 
-$$
+```math
 P^{(n)}
 \approx
 [\![A^{(n)}, B^{(n)}, C^{(n)}]\!],
 \qquad
 B^{(n)}=O^{(n)},
-$$
+```
 
-$$
+```math
 A^{(n)}=B^{(n)} G,
 \qquad
 C^{(n)}=B^{(n)} H,
-$$
+```
 
 with
 
-$$
+```math
 G
 =
 \mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1},
 \qquad
 H=T.
-$$
+```
 
-This is exactly Form 2 written as right-multiplication by $G$ and $H$:
-$A=OG$, $C=OT$.
+This is Form 2 as right-multiplication by $G$ and $H$:
+$A=OG$, $C=OT$ ([CPD](../theory/cpd.md)). Soft $\alpha$ pulls ALS
+proposals toward these structured maps without keeping free factors
+across outer iterations.
 
-## Minimization / BCD steps
+---
 
-Each outer iteration, with $T,\pi$ fixed, per channel:
+## Outer iteration
 
-### Soft structure on $A$ and $C$
+### Fit block — ephemeral $A,C$, then $O$
 
-$$
+With $T,\pi$ fixed, per channel (starting from $B\leftarrow O^{(n)}$):
+
+```math
 \begin{aligned}
 A
 &\leftarrow
 \psi\bigl(
-\alpha\, A_{\mathrm{ALS}}
-+
-(1-\alpha)\, \mathrm{Form2}(B,T,\pi)
-\bigr)
-=
-\psi\bigl(
-\alpha\, A_{\mathrm{ALS}}
+\alpha\, A_{\mathrm{ALS}}(P_{(1)})
 +
 (1-\alpha)\, B G
 \bigr),
@@ -60,47 +63,58 @@ A
 C
 &\leftarrow
 \psi\bigl(
-\alpha\, C_{\mathrm{ALS}}
+\alpha\, C_{\mathrm{ALS}}(P_{(3)})
 +
 (1-\alpha)\, B T
-\bigr).
-\end{aligned}
-$$
-
-### Emission block $B$
-
-Mode-2 ALS (or optional column-wise NNLS if `use_nnls_O`):
-
-$$
+\bigr),
+\\
 B
-\leftarrow
+&\leftarrow
 \psi\Bigl(
 \arg\min_X
-\| \hat P_{(2)} - X\,(A\odot C)^\top \|_F^2
-\Bigr).
-$$
+\| P_{(2)} - X\,(A\odot C)^\top \|_F^2
+\Bigr)
+\quad\text{(or column-wise NNLS if }\texttt{use\_nnls\_O}\text{)}.
+\end{aligned}
+```
 
-### Shared $T$ — stacked NNLS
+Then $O^{(n)}\leftarrow B$. The blended $A,C$ are **not** carried to
+the next outer iteration or into the $T$ block.
 
-Same joint problem as [NNLS_BCD](hard_bcd.md) / [ALS+NNLS](coupled_als_nnls.md):
+### $T$ / $\pi$ / permutation block — same as NNLS_BCD
 
-$$
+Align channels, then for each $n$ form a mode-3 LS target with
+**Form-2** $A$ (not the soft-blended $A$ from above):
+
+```math
+C_{\mathrm{hat}}^{(n)}
+\leftarrow
+\arg\min_X
+\| P_{(3)}^{(n)} - X\,(A_{\mathrm{Form2}}\odot O^{(n)})^\top \|_F^2.
+```
+
+Stacked NNLS:
+
+```math
 \min_{T\ge 0}
-\| C_{\mathrm{stack}} - B_{\mathrm{stack}} T \|_F,
-$$
+\| C_{\mathrm{stack}} - O_{\mathrm{stack}} T \|_F,
+```
 
-then $\psi$, optional $\lambda_T$ shrink, $\pi\leftarrow\mathrm{stationary}(T)$.
+then $\psi$, optional $`\lambda_T`$ shrink, $\pi\leftarrow\mathrm{stationary}(T)$.
+
+---
 
 ## How it differs
 
-| Method | Factor freedom | Shared $T$ |
-|--------|----------------|--------------|
-| CoupledCPD | soft A/B/C; $T$ = average of pinvs | soft |
-| PINV / NNLS BCD | free $O$ under Form-2 $A,C$ for ALS | hard (pinv / NNLS) |
-| **Structured BCD** | $A=BG$, $C=BH$ enforced (with $\alpha$-blend) | hard (NNLS) |
+| Method | What is stored | Fit block | Shared $T$ |
+|--------|----------------|-----------|------------|
+| CoupledCPD | free $A,B,C$ | $\alpha$-ALS all modes | soft average of pinvs |
+| PINV / NNLS BCD | $O,T,\pi$ | derive $A,C$; LS on $P_{(2)}$ only | hard ($C_{\mathrm{hat}}$, pinv/NNLS) |
+| **Structured BCD** | $O,T,\pi$ | ephemeral $\alpha$-ALS on $A,C$ then $P_{(2)}$ for $O$ | hard ($C_{\mathrm{hat}}$, NNLS) — same as NNLS_BCD |
 
-Still soft-$\alpha$ on $A$ and $C$, but $B$ and the joint $T$
-step enforce HMM structure more rigidly than CoupledCPD.
+So: Coupled-like **fit**, Form-2-BCD-like **state and $T$ block**.
+
+---
 
 ## API
 
@@ -114,13 +128,7 @@ result = Structured_BCD_CPD(
 
 | Parameter | Role |
 |-----------|------|
-| `alpha` | blend ALS vs $BG$ / $BT$ |
-| `lambda_T` | shrink $T$ toward $I_K$ |
+| `alpha` | blend ALS vs $BG$ / $BT$ in the ephemeral $A,C$ steps |
+| `lambda_T` | shrink $T$ toward $`I_K`$ |
 | `use_nnls_O` | NNLS instead of ALS for $B$ |
 | `perm_method` | cross-channel align backend |
-
-## When to use
-
-Hard identification regimes (low emission spread, moderate $m$) where
-you want maximum structural bias. Often compared against PINV/NNLS in
-`sweep_hard_variants` and notebook `02_bcd_variants`.
