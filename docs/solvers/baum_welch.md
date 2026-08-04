@@ -51,7 +51,8 @@ via EM (Baum–Welch):
    counts; renormalise to column-stochastic.
 
 This is **not** equivalent to minimizing
-$`\sum_n\|\widehat{P}^{(n)}-P_{\mathrm{rec}}^{(n)}\|_F`$. In mild, high-$m$
+$`\sum_n\|{}^{(m)}\underline{\mathbf{P}}^{(n)}-\widehat{\underline{\mathbf{P}}}^{(n)}\|_F`$.
+In mild, high-$m$
 regimes BW often matches or slightly beats CPD accuracy; it is typically
 much slower (full forward–backward each iteration).
 

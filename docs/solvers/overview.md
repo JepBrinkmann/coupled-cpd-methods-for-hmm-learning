@@ -27,7 +27,7 @@ Multistream Baum–Welch follows product-emission EM
 
 | Family | Input | Output |
 |--------|-------|--------|
-| JPT-based (CP-ALS or Form-2 BCD) | list of empirical JPTs $\widehat{P}^{(n)}$ of shape $(D,D,D)$ | `FitResult` with $(\hat T,\{\hat O^{(n)}\},\hat\pi)$ |
+| JPT-based (CP-ALS or Form-2 BCD) | list of empirical JPTs $^{(m)}\underline{\mathbf{P}}^{(n)}$ of shape $(D,D,D)$ | `FitResult` with $(\hat T,\{\hat O^{(n)}\},\hat\pi)$ |
 | Baum–Welch | raw multi-channel sequences | same `FitResult` |
 
 All methods target the same parameter space; they differ in loss and in
@@ -85,8 +85,8 @@ Every JPT-based solver alternates two kinds of work
 
 | Block | What it does | Also called |
 |-------|--------------|-------------|
-| **Fit block** | Update emissions / factors against $\widehat{P}^{(n)}$ | CP-ALS or $O$ update |
-| **Coupling block** | Impose (or recover) a **shared** $T$, align channel labels, set $\pi$ | formerly “T block”; share / transition update |
+| **Fit block** | Update emissions / factors against $\widehat{P}^{(n)}$ | CP-ALS or $O$ update — [math](fit_blocks.md) |
+| **Coupling block** | Impose (or recover) a **shared** $T$, align channel labels, set $\pi$ | formerly “T block” — [math](coupling_blocks.md) |
 
 The **fit block** splits into two genuinely different mechanisms:
 
@@ -153,14 +153,16 @@ Structured_BCD (hybrid):
 
 ## What they optimize
 
-Let $`P_{\mathrm{rec}}^{(n)}(O^{(n)},T,\pi)=[\![\pi; A^{(n)}, O^{(n)}, O^{(n)}T]\!]`$
-be the Form-2 reconstruction ([CPD](../theory/cpd.md)).
+Let
+$`\underline{\mathbf{P}}^{(n)}(O^{(n)},T,\pi)=[\![\pi; A^{(n)}, O^{(n)}, O^{(n)}T]\!]`$
+be the Form-2 reconstruction map ([CPD](../theory/cpd.md)). At
+convergence this is written $\widehat{\underline{\mathbf{P}}}^{(n)}$.
 
 | Family | Coupling of $T$ | Typical goal |
 |--------|-----------------|--------------|
-| CP-ALS (uncoupled) | none until post-hoc reconcile | per-channel $`\min\|\widehat{P}^{(n)}-[\![\lambda;A,B,C]\!]\|_F`$ |
+| CP-ALS (uncoupled) | none until post-hoc reconcile | per-channel $`\min\|{}^{(m)}\underline{\mathbf{P}}^{(n)}-[\![\lambda;A,B,C]\!]\|_F`$ |
 | CP-ALS (soft / hybrid) | soft average or joint NNLS on factors | same + pull toward Form-2 / shared $T$ |
-| Form-2 BCD | one $T$ every outer iter | $`\sum_n\|\widehat{P}^{(n)}-P_{\mathrm{rec}}^{(n)}\|_F`$ under shared $T$ |
+| Form-2 BCD | one $T$ every outer iter | $`\sum_n\|{}^{(m)}\underline{\mathbf{P}}^{(n)}-\underline{\mathbf{P}}^{(n)}(O^{(n)},T,\pi)\|_F`$ under shared $T$ |
 | Baum–Welch | hard (EM) | maximize $`P(Y_{1:m}^{(1:N)})`$ — **not** a JPT loss |
 
 JPT methods never see the full path likelihood; BW never builds a JPT fit.
