@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# Overnight plan (promising methods, no BW):
-#   1) sweeps not done yet  → channels, samples
-#   2) defining axes        → noise (fresh promising panel), emission_spread finish
-#   3) combo hard screen    → which fit×coupling wins under hard regimes
+# Overnight plan (promising CP methods; BW optional on new trials):
+#   1) finish thin/partial baselines → samples, emission_spread
+#   2) hard combo screen → which of 1c–1f / 4a,c,d,f / 2b / 3b win
+#
+# Panel: THESIS_CP_METHODS=promising → Uncoupled, 1a, 1b, 4c, 6c
+#   (``1a`` = legacy Coupled / als/soft baseline; always kept). See
+#   docs/solvers/promising_sweep_plan.md
+#
+# INCLUDE_BW=0 skips NEW Baum–Welch fits (faster).  Existing BW_multistream
+# data in checkpoints and *_fits/ NPZs is preserved on resume and always
+# replotted via tests.analysis.replot_sweep (BW is the industry baseline).
 #
 # Usage (from repo root):
 #   nohup bash tests/run_overnight_promising.sh >> tests/output/overnight/promising_plan.log 2>&1 &
@@ -55,36 +62,25 @@ step() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] DONE:  $name"
 }
 
-# --- 1) Not done yet --------------------------------------------------------
-step "sweep_channels (never run)" \
-  "$PYTHON" -m tests.sweeps.sweep_channels \
-    --N-min 2 --N-max 200 --num-points 20 --scale log --runs "$RUNS" --m "$M" \
-    --epsilon 0.1 --emission-spread 2.0 --max-iter "$MAX_ITER" --resume --no-progress
-
-step "sweep_samples (was only 5 points / 10 trials)" \
-  "$PYTHON" -m tests.sweeps.sweep_samples \
-    --m-min 10000 --m-max 10000000 --num-points 20 --runs "$RUNS" \
-    --epsilon 0.1 --emission-spread 2.0 --max-iter "$MAX_ITER" --resume --no-progress
-
-# --- 2) Defining axes (promising panel) -------------------------------------
-# Fresh JSON so we don't mix with old PINV-containing noise panel.
-step "sweep_noise (promising methods, defining)" \
-  "$PYTHON" -m tests.sweeps.sweep_noise \
-    --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
-    --epsilon 0.1 --max-iter "$MAX_ITER" --resume --no-progress \
-    --results-json tests/output/sweeps/sweep_noise_promising.json
-
-step "sweep_emission_spread (finish / extend promising panel)" \
+# 1) Finish incomplete baselines
+step "sweep_emission_spread (resume to 20x20)" \
   "$PYTHON" -m tests.sweeps.sweep_emission_spread \
     --spread-min 0.5 --spread-max 2.5 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon 0.1 --max-iter "$MAX_ITER" --resume --no-progress
 
-# --- 3) Combo hard screen (which fit×coupling wins) -------------------------
-step "sweep_combo_hard (11 promising combos × spread/noise/K)" \
+step "sweep_samples (redo 20x20 promising panel)" \
+  "$PYTHON" -m tests.sweeps.sweep_samples \
+    --m-min 10000 --m-max 10000000 --num-points 20 --runs "$RUNS" \
+    --epsilon 0.1 --emission-spread 2.0 --max-iter "$MAX_ITER" --resume --no-progress
+
+# 2) Combo hard screen (new taxonomy IDs)
+step "sweep_combo_hard (promising combos incl. extrap 6* × spread/noise/K)" \
   "$PYTHON" -m tests.sweeps.sweep_combo_hard --runs 5 --m "$M" --max-iter "$MAX_ITER"
 
 echo ""
 echo "================================================================"
 echo "Promising overnight finished: $(date)"
 echo "Combo results: tests/output/sweeps/sweep_combo_hard.json"
+echo "Next: promote hard-screen winners to full axes"
+echo "      (see docs/solvers/promising_sweep_plan.md)"
 echo "================================================================"

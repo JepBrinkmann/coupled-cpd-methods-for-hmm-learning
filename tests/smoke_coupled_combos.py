@@ -42,7 +42,9 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_MAX_ITER,
     SWEEP_DEFAULT_N,
     SWEEP_DEFAULT_TOL,
+    add_jpt_cache_cli_args,
     default_output_dir,
+    jpt_cache_kwargs_from_args,
     make_problem,
 )
 
@@ -61,6 +63,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-iter", type=int, default=SWEEP_DEFAULT_MAX_ITER)
     p.add_argument("--tol", type=float, default=SWEEP_DEFAULT_TOL)
     p.add_argument("--perm-method", type=str, default="brute")
+    p.add_argument(
+        "--align-reference",
+        type=str,
+        default="prev_T",
+        choices=("prev_T", "medoid", "first"),
+        help="T-probe alignment reference (default: prev_T).",
+    )
     p.add_argument("--seed", type=int, default=0, help="Base seed for runs.")
     p.add_argument(
         "--fits",
@@ -78,6 +87,7 @@ def parse_args() -> argparse.Namespace:
         "--output", type=str, default=None,
         help="Optional path to write the summary table (default under tests/output/).",
     )
+    add_jpt_cache_cli_args(p)
     return p.parse_args()
 
 
@@ -95,11 +105,12 @@ def run_combo(
         max_iter=args.max_iter,
         tol=args.tol,
         perm_method=args.perm_method,
+        align_reference=args.align_reference,
         store_jpt_recon_history=False,
         verbose=False,
         rng=np.random.default_rng(seed + 10_000),
         alpha=0.95,
-        rho=0.85 if coupling == "soft_probe" else 0.0,
+        rho=0.85 if coupling in ("soft_probe", "probe_consensus") else 0.0,
     )
     if fit == "joint":
         kw.update(lambda_A=0.05, md_inner=1)
@@ -138,7 +149,8 @@ def main() -> int:
         f"Mild regime combo benchmark: "
         f"K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
         f"ε={args.epsilon}, spread={args.emission_spread}, "
-        f"max_iter={args.max_iter}, runs={args.runs}"
+        f"max_iter={args.max_iter}, runs={args.runs}, "
+        f"align_reference={args.align_reference}"
     )
     print(f"{len(combos)} combos × {args.runs} runs "
           f"= {len(combos) * args.runs} fits\n")
@@ -153,8 +165,10 @@ def main() -> int:
             K=args.K, D=args.D, N=args.N, m=args.m,
             epsilon=args.epsilon, emission_spread=args.emission_spread,
             seed=seed,
+            **jpt_cache_kwargs_from_args(args),
         )
-        print(f"  done in {time.perf_counter() - t0:.1f}s", flush=True)
+        # Cache hit/miss is handled inside make_problem (tests/output/jpt_cache).
+        print(f"  ready in {time.perf_counter() - t0:.1f}s", flush=True)
         problems.append((seed, hmm, jpts))
 
     results: Dict[str, Dict[str, List[float]]] = {
@@ -229,7 +243,8 @@ def main() -> int:
         f.write(
             f"K={args.K} D={args.D} N={args.N} m={args.m} "
             f"eps={args.epsilon} spread={args.emission_spread} "
-            f"max_iter={args.max_iter} runs={args.runs}\n\n"
+            f"max_iter={args.max_iter} runs={args.runs} "
+            f"align_reference={args.align_reference}\n\n"
         )
         f.write(summary + "\n")
     print(f"\nWrote {out}")

@@ -24,22 +24,23 @@ from hmm_lib.solvers.coupled.registry import (
 )
 
 FIT_LABELS = {
-    "cpd_als": "1 cpd_als",
-    "cpd_als_delay": "2 cpd_als_delay",
+    "cpd_als": "1 als",
+    "cpd_als_delay": "2 delayed",
     "bcd": "3 bcd",
-    "hybrid": "4 hybrid",
+    "hybrid": "4 struct",
     "joint": "5 joint",
-    "cpd_als_extrap": "extrap",
+    "cpd_als_extrap": "6 extrap",
     "cpd_cyclic": "cyclic",
     "form2_mm": "form2_mm",
 }
 COUP_LABELS = {
-    "soft_probe": "a soft_probe",
-    "stacked_nnls": "b stacked_nnls",
-    "stacked_pinv": "c stacked_pinv",
-    "stacked_mirror": "d stacked_mirror",
-    "manifold_pg": "e manifold_pg",
-    "combined_form2": "f combined_form2",
+    "soft_probe": "a soft",
+    "stacked_nnls": "b nnls",
+    "stacked_pinv": "c pinv",
+    "stacked_mirror": "d mirror",
+    "manifold_pg": "e manifold",
+    "combined_form2": "f form2",
+    "probe_consensus": "g consensus",
 }
 
 FIT_DISPLAY_ORDER = FIT_BLOCK_ORDER + FIT_BLOCK_EXPERIMENTAL
@@ -120,9 +121,12 @@ def plot_heatmaps(
     out_dir: Path,
     *,
     meta: str,
+    prefix: str = "coupled_combo_mild",
 ) -> None:
     fit_labels = [FIT_LABELS.get(f, f) for f in fits]
     coup_labels = [COUP_LABELS.get(c, c) for c in couplings]
+    n_rows = max(len(couplings), 1)
+    n_cols = max(len(fits), 1)
 
     annot_err = np.array(
         [[f"{v:.3f}" if np.isfinite(v) else "" for v in row] for row in err]
@@ -131,9 +135,17 @@ def plot_heatmaps(
         [[f"{v:.2f}" if np.isfinite(v) else "" for v in row] for row in tim]
     )
 
-    fig, axes = plt.subplots(1, 2, figsize=(max(12.5, 1.4 * len(fits) + 4), 5.0), constrained_layout=True)
+    # Height scales with row count so y-tick labels never stack on each other.
+    fig_h = max(7.0, 1.05 * n_rows + 2.8)
+    fig_w = max(14.0, 1.4 * n_cols + 6.0)
+    fig, axes = plt.subplots(
+        1, 2, figsize=(fig_w, fig_h),
+        constrained_layout=True,
+    )
+    fig.set_constrained_layout_pads(w_pad=0.08, h_pad=0.08, wspace=0.08, hspace=0.05)
 
     err_min = float(np.nanmin(err))
+    err_max = float(np.nanmax(err))
     sns.heatmap(
         err,
         ax=axes[0],
@@ -142,15 +154,20 @@ def plot_heatmaps(
         xticklabels=fit_labels,
         yticklabels=coup_labels,
         cmap="YlOrRd",
-        norm=LogNorm(vmin=max(err_min, 1e-3), vmax=float(np.nanmax(err))),
-        cbar_kws={"label": r"$C_{\mathrm{total}}$ (log)"},
+        norm=LogNorm(vmin=max(err_min, 1e-3), vmax=max(err_max, 1e-2)),
+        cbar_kws={"label": r"$C_{\mathrm{total}}$ (log)", "shrink": 0.85},
         linewidths=0.4,
         linecolor="white",
     )
     axes[0].set_title(r"Error $C_{\mathrm{total}}$ (mean over seeds)")
     axes[0].set_xlabel("fit block")
-    axes[0].set_ylabel("coupling block")
-    axes[0].tick_params(axis="x", rotation=25)
+    axes[0].set_ylabel("")
+    axes[0].tick_params(axis="x", rotation=25, labelsize=9)
+    axes[0].tick_params(axis="y", rotation=0, labelsize=11, pad=6, length=0)
+    for lab in axes[0].get_yticklabels():
+        lab.set_rotation(0)
+        lab.set_verticalalignment("center")
+        lab.set_horizontalalignment("right")
 
     sns.heatmap(
         tim,
@@ -158,56 +175,21 @@ def plot_heatmaps(
         annot=annot_tim,
         fmt="",
         xticklabels=fit_labels,
-        yticklabels=coup_labels,
+        yticklabels=False,  # shared row order; avoid duplicate cramped labels
         cmap="Blues",
-        cbar_kws={"label": "time [s]"},
+        cbar_kws={"label": "time [s]", "shrink": 0.85},
         linewidths=0.4,
         linecolor="white",
     )
     axes[1].set_title("Wall time (mean over seeds)")
     axes[1].set_xlabel("fit block")
-    axes[1].set_ylabel("coupling block")
-    axes[1].tick_params(axis="x", rotation=25)
+    axes[1].set_ylabel("")
+    axes[1].tick_params(axis="x", rotation=25, labelsize=9)
 
     fig.suptitle(meta, fontsize=11)
-    fig.savefig(out_dir / "coupled_combo_mild_heatmaps.png", dpi=160)
+    out_path = out_dir / f"{prefix}_heatmaps.png"
+    fig.savefig(out_path, dpi=160, bbox_inches="tight")
     plt.close(fig)
-
-    for name, mat, annot, cmap, cbar, title, norm in [
-        (
-            "error",
-            err,
-            annot_err,
-            "YlOrRd",
-            r"$C_{\mathrm{total}}$ (log)",
-            r"Error $C_{\mathrm{total}}$",
-            LogNorm(vmin=max(err_min, 1e-3), vmax=float(np.nanmax(err))),
-        ),
-        ("time", tim, annot_tim, "Blues", "time [s]", "Wall time [s]", None),
-    ]:
-        fig2, ax = plt.subplots(
-            figsize=(max(7.5, 1.2 * len(fits) + 3), 4.8), constrained_layout=True,
-        )
-        kw = dict(
-            ax=ax,
-            annot=annot,
-            fmt="",
-            xticklabels=fit_labels,
-            yticklabels=coup_labels,
-            cmap=cmap,
-            cbar_kws={"label": cbar},
-            linewidths=0.4,
-            linecolor="white",
-        )
-        if norm is not None:
-            kw["norm"] = norm
-        sns.heatmap(mat, **kw)
-        ax.set_title(title + " — mild combo panel")
-        ax.set_xlabel("fit block")
-        ax.set_ylabel("coupling block")
-        ax.tick_params(axis="x", rotation=25)
-        fig2.savefig(out_dir / f"coupled_combo_mild_{name}_heatmap.png", dpi=160)
-        plt.close(fig2)
 
 
 def main() -> int:
@@ -222,6 +204,11 @@ def main() -> int:
         "--output-dir",
         default="tests/output/analysis",
         help="Directory for tables and heatmaps.",
+    )
+    p.add_argument(
+        "--prefix",
+        default="coupled_combo_mild",
+        help="Filename prefix for tables/heatmaps (default: coupled_combo_mild).",
     )
     args = p.parse_args()
 
@@ -248,8 +235,9 @@ def main() -> int:
 
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    prefix = args.prefix
     meta_line = paths[0].read_text(encoding="utf-8").splitlines()[0] if paths else ""
-    tables = out_dir / "coupled_combo_mild_tables.txt"
+    tables = out_dir / f"{prefix}_tables.txt"
     tables.write_text(
         (meta_line + "\n\n" if meta_line else "") + err_txt + "\n" + time_txt,
         encoding="utf-8",
@@ -263,6 +251,7 @@ def main() -> int:
         couplings,
         out_dir,
         meta=f"Coupled combo panel — {meta_line}" if meta_line else "Coupled combo panel",
+        prefix=prefix,
     )
     print(f"Wrote heatmaps under {out_dir}")
     return 0
