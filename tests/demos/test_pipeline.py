@@ -99,10 +99,9 @@ import matplotlib.pyplot as plt
 
 from hmm_lib import HMM, sample_hmm, JPTBuilder
 from hmm_lib.core.hmm import sample_hmm_fast
-from hmm_lib.solvers import (
-    UncoupledCPD, CoupledCPD, Coupled_ALS_NNLS_CPD,
-    PINV_BCD_CPD, Structured_BCD_CPD, BaumWelch,
-)
+from hmm_lib.solvers import UncoupledCPD, BaumWelch
+from hmm_lib.solvers.coupled.naming import method_legend
+from hmm_lib.solvers.coupled.registry import make_named_solver
 from hmm_lib.utils import (
     hmm_error,
     jpt_error,
@@ -148,16 +147,16 @@ def _plot_path(plot_dir, name):
     return os.path.join(plot_dir, name)
 
 
+def _is_bw(name: str) -> bool:
+    return name.startswith("BW") or name == "BaumWelch"
+
+
 def _convergence_histories(results):
     """||T - T_prev||_F per iteration for CPD solvers (exclude BaumWelch)."""
-    cpd_methods = {
-        "Uncoupled", "Coupled", "Coupled_ALS_NNLS",
-        "PINV_BCD", "Structured_BCD",
-    }
     return {
         name: res.T_delta_history
         for name, res in results.items()
-        if name in cpd_methods and res.T_delta_history
+        if not _is_bw(name) and res.T_delta_history
     }
 
 
@@ -186,15 +185,9 @@ def _jpt_recon_equivalence_check(res):
 
 def _normalized_jpt_loss_histories(results, jpts_ref):
     """Normalized HMM JPT mismatch vs a reference tensor, per iteration."""
-    cpd_methods = {
-        "Uncoupled", "Coupled", "Coupled_ALS_NNLS",
-        "PINV_BCD", "Structured_BCD",
-    }
     histories = {}
     for name, res in results.items():
-        if name not in cpd_methods:
-            continue
-        if not res.jpt_recon_history:
+        if _is_bw(name) or not res.jpt_recon_history:
             continue
         histories[name] = [
             normalized_jpt_mismatch(jpts_ref, jpts_rec)
@@ -209,6 +202,19 @@ def _remove_stale_best_fit_plots(plot_dir: str) -> None:
         return
     for name in os.listdir(plot_dir):
         if name.startswith("07_best_fit_") and name.endswith(".png"):
+            try:
+                os.remove(os.path.join(plot_dir, name))
+            except OSError:
+                pass
+
+
+def _remove_stale_comparison_plots(plot_dir: str, keep_methods) -> None:
+    """Drop 08_comparison_*.png for methods not in the current run."""
+    if not plot_dir or not os.path.isdir(plot_dir):
+        return
+    keep = {f"08_comparison_{m.lower()}.png" for m in keep_methods}
+    for name in os.listdir(plot_dir):
+        if name.startswith("08_comparison_") and name.endswith(".png") and name not in keep:
             try:
                 os.remove(os.path.join(plot_dir, name))
             except OSError:
@@ -233,18 +239,14 @@ def _align_for_evaluation(result, hmm, label: str):
 
 def _build_eval_results(results_fit, hmm):
     """Raw solver outputs -> evaluation copies (GT emission-aligned)."""
-    eval_methods = {
-        "Uncoupled", "Coupled", "Coupled_ALS_NNLS",
-        "PINV_BCD", "Structured_BCD",
-        "BW_multistream", "BW_independent", "BaumWelch",
+    return {
+        name: _align_for_evaluation(res, hmm, name)
+        for name, res in results_fit.items()
     }
-    results_eval = {}
-    for name, res in results_fit.items():
-        if name in eval_methods:
-            results_eval[name] = _align_for_evaluation(res, hmm, name)
-        else:
-            results_eval[name] = res
-    return results_eval
+
+
+# Demo CP panel: Uncoupled + legacy Coupled baseline + strong mild picks.
+_PIPELINE_CP_METHODS = ("Uncoupled", "1a", "1b", "4c", "6c")
 
 
 def run_demo(
@@ -262,11 +264,8 @@ def run_demo(
     save_plots=False,
     plot_dir=None,
     hard_lambda_T=0.0,
-    hard_init="random",
-    hard_init_epsilon=0.1,
     hard_warm_start=False,
     perm_method=None,
-    align_signal="T",
 ):
     global _MATPLOTLIB_BACKEND
     if show_plots and _MATPLOTLIB_BACKEND is None:
@@ -343,70 +342,52 @@ def run_demo(
     header("3. Fit all solvers")
     # ------------------------------------------------------------------
     results_fit = {}
+    if perm_method is None:
+        perm_method = "brute" if K <= 6 else "qap"
 
-    print("\n  [UncoupledCPD]")
-    solver_u = UncoupledCPD(K=K, max_iter=500, rng=np.random.default_rng(seed))
-    r_u = solver_u.fit(jpts)
+    print("\n  [Uncoupled]")
+    r_u = UncoupledCPD(
+        K=K, max_iter=500, rng=np.random.default_rng(seed),
+        perm_method=perm_method, store_jpt_recon_history=True,
+    ).fit(jpts)
     results_fit["Uncoupled"] = r_u
     print(f"    Time: {r_u.elapsed_s:.2f}s, iters: {r_u.n_iter}  "
           f"(T = mean of T-aligned per-channel estimates)")
 
-    print("\n  [CoupledCPD]")
-    solver_c = CoupledCPD(
-        K=K, rho=0.0, max_iter=500,
-        rng=np.random.default_rng(seed), verbose=False,
-    )
-    r_c = solver_c.fit(jpts)
-    results_fit["Coupled"] = r_c
-    print(f"    Time: {r_c.elapsed_s:.2f}s, iters: {r_c.n_iter}")
-
-    print("\n  [Coupled_ALS_NNLS_CPD]")
-    solver_cha = Coupled_ALS_NNLS_CPD(
-        K=K, rho=0.0, max_iter=500,
-        rng=np.random.default_rng(seed), verbose=False,
-        warm_start=r_c if hard_warm_start else None,
-        lambda_T=hard_lambda_T,
-    )
-    r_cha = solver_cha.fit(jpts)
-    results_fit["Coupled_ALS_NNLS"] = r_cha
-    ws_cha = "Coupled warm-start" if hard_warm_start else "random init (same as Coupled)"
-    print(f"    Time: {r_cha.elapsed_s:.2f}s, iters: {r_cha.n_iter}  "
-          f"({ws_cha}, lambda_T={hard_lambda_T})")
-
-    print("\n  [PINV_BCD_CPD]")
-    if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
-    ws = "Coupled warm-start" if hard_warm_start else "cold start"
-    solver_h = PINV_BCD_CPD(
-        K=K, max_iter=500,
-        rng=np.random.default_rng(seed), verbose=False,
-        warm_start=r_c if hard_warm_start else None,
-        init=hard_init, init_epsilon=hard_init_epsilon,
-        lambda_T=hard_lambda_T,
-        perm_method=perm_method,
-        align_signal=align_signal,
-    )
-    r_h = solver_h.fit(jpts)
-    results_fit["PINV_BCD"] = r_h
-    print(f"    Time: {r_h.elapsed_s:.2f}s, iters: {r_h.n_iter}  "
-          f"({ws}, init={hard_init} eps={hard_init_epsilon} "
-          f"lambda_T={hard_lambda_T}, align={align_signal}, perm={perm_method})")
-
-    print("\n  [Structured_BCD_CPD]")
-    solver_sh = Structured_BCD_CPD(
-        K=K, max_iter=500,
-        rng=np.random.default_rng(seed), verbose=False,
-        warm_start=r_c if hard_warm_start else None,
-        init=hard_init, init_epsilon=hard_init_epsilon,
-        lambda_T=0.0,
-        perm_method=perm_method,
-        align_signal=align_signal,
-    )
-    r_sh = solver_sh.fit(jpts)
-    results_fit["Structured_BCD"] = r_sh
-    print(f"    Time: {r_sh.elapsed_s:.2f}s, iters: {r_sh.n_iter}  "
-          f"({ws}, init={hard_init} eps={hard_init_epsilon} "
-          f"lambda_T=0, align={align_signal}, perm={perm_method})")
+    # Coupled taxonomy panel: 1a = legacy Coupled baseline; 1b/4c/6c = strong.
+    coupled_ids = [m for m in _PIPELINE_CP_METHODS if m != "Uncoupled"]
+    warm = None
+    for mid in coupled_ids:
+        label = method_legend(mid)
+        print(f"\n  [{label}]")
+        kw = dict(
+            K=K,
+            max_iter=500,
+            rng=np.random.default_rng(seed),
+            verbose=False,
+            perm_method=perm_method,
+            store_jpt_recon_history=True,
+            align_reference="prev_T",
+            lambda_T=hard_lambda_T if mid in ("1b", "4c") else 0.0,
+        )
+        if mid == "1a":
+            # Soft baseline: keep make_named_solver rho default (0.85).
+            pass
+        if hard_warm_start and mid != "1a" and warm is not None:
+            kw["warm_start"] = warm
+        r = make_named_solver(mid, **kw).fit(jpts)
+        results_fit[mid] = r
+        if mid == "1a":
+            warm = r
+        note = []
+        if mid == "1a":
+            note.append("legacy Coupled baseline")
+        if hard_warm_start and mid != "1a":
+            note.append("1a warm-start")
+        if hard_lambda_T and mid in ("1b", "4c"):
+            note.append(f"lambda_T={hard_lambda_T}")
+        note_s = f"  ({', '.join(note)})" if note else ""
+        print(f"    Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}{note_s}")
 
     print("\n  [BaumWelch]")
     if m_baum_welch is not None and m_baum_welch <= 0:
@@ -454,7 +435,7 @@ def run_demo(
             )
 
     # Ground-truth emission alignment (one shared perm) for evaluation/plots only
-    print("\n  Aligning Uncoupled/Coupled to ground truth for evaluation ...")
+    print("\n  Aligning fits to ground truth for evaluation ...")
     results = _build_eval_results(results_fit, hmm)
 
     # ------------------------------------------------------------------
@@ -462,7 +443,7 @@ def run_demo(
     # ------------------------------------------------------------------
     jpt_floor = normalized_jpt_mismatch(jpts_true, jpts)
     error_dicts = {}
-    print(f"\n  Sampled JPT floor (true vs empirical): {jpt_floor:.4f}")
+    print(f"\n  Sampling floor ||(m)P - ∞P|| / ||∞P||: {jpt_floor:.4f}")
     print(
         f"\n  {'Method':<18} {'C(T,T_hat)':<12} {'C(O,O_hat)':<12} {'Total':<10} "
         f"{'JPT_emp':<10} {'JPT_true':<10} {'OTpi=CPD':<10}"
@@ -514,7 +495,6 @@ def run_demo(
     )
     plot_emission_overlap(
         hmm,
-        channel=0,
         show=show,
         save_path=_plot_path(plot_dir, "02_emission_overlap.png") if save_plots else None,
     )
@@ -558,7 +538,7 @@ def run_demo(
             f"Mild regime here: emission_spread={emission_spread:g}, m={m:,}, "
             f"mean emission overlap={stats['emission_overlap_mean']:.3f}. "
             "With well-separated emissions and many samples, each channel alone "
-            "already identifies (T,O), so Uncoupled matches Coupled/BCD; "
+            "already identifies (T,O), so Uncoupled matches Coupled variants; "
             "coupling matters more at low spread / smaller m "
             "(try --emission-spread 1.0)."
         ),
@@ -566,6 +546,7 @@ def run_demo(
 
     if save_plots:
         _remove_stale_best_fit_plots(plot_dir)
+        _remove_stale_comparison_plots(plot_dir, results.keys())
 
     plot_hmm_comparison(
         hmm,
@@ -645,23 +626,11 @@ def _parse_cli_args() -> "argparse.Namespace":
                    help="Save plots to disk instead of opening windows.")
     p.add_argument("--hard-lambda-T", type=float, default=0.0,
                    dest="hard_lambda_T",
-                   help="Tikhonov shrinkage toward I_K (λ_T) for Coupled_ALS_NNLS, "
-                        "PINV_BCD, and Structured_BCD.  Default 0.")
+                   help="Tikhonov shrinkage toward I_K (λ_T) for 1b / 4c. "
+                        "Default 0.")
     p.add_argument("--hard-warm-start", action="store_true",
-                   help="Initialize BCD solvers from the Coupled fit "
+                   help="Initialize 1b/4c/6c from the 1a (legacy Coupled) fit "
                         "(off by default).")
-    p.add_argument("--hard-init",
-                   choices=["identity_perturbed", "random"],
-                   default="random",
-                   help="BCD solver T/O init when not warm-started.  Default random.")
-    p.add_argument("--hard-init-epsilon", type=float, default=0.1,
-                   help="Identity-perturbation strength for PINV_BCD / Structured_BCD "
-                        "T init (default 0.1).")
-    p.add_argument("--align-signal",
-                   choices=["T"], default="T",
-                   dest="align_signal",
-                   help="PINV_BCD / Structured_BCD cross-channel "
-                        "permutation signal (T only; pi alignment removed).")
     p.add_argument("--perm-method",
                    choices=["brute", "hungarian", "qap", "spectral"], default=None,
                    dest="perm_method",
@@ -682,9 +651,6 @@ if __name__ == "__main__":
         show_plots=not cli.save,
         save_plots=cli.save,
         hard_lambda_T=cli.hard_lambda_T,
-        hard_init=cli.hard_init,
-        hard_init_epsilon=cli.hard_init_epsilon,
         hard_warm_start=cli.hard_warm_start,
         perm_method=cli.perm_method,
-        align_signal=cli.align_signal,
     )
