@@ -7,7 +7,7 @@ These helpers:
  - generate a random multivariate HMM with controllable epsilon and
    emission_spread,
  - sample observations and build empirical JPTs,
- - fit all CP-based solvers (Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, Structured_BCD)
+ - fit all CP-based solvers (Uncoupled, 1a, 1b, 3c, 4b — taxonomy IDs)
  - optionally fit Baum–Welch multistream (``--include-bw``); off by default
    because it is much slower than the CPD methods.
 """
@@ -22,7 +22,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 from tqdm.auto import tqdm
@@ -44,9 +44,20 @@ from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
 from hmm_lib.utils.plot.style import (
     METHOD_COLORS,
     METHOD_MARKERS,
+    METHOD_LINESTYLES,
     method_color,
     method_marker,
+    method_linestyle,
     method_palette,
+)
+from hmm_lib.solvers.coupled.naming import (
+    CP_METHOD_IDS,
+    PROMISING_CP_METHOD_IDS,
+    canonicalize_method,
+    canonicalize_methods,
+    file_safe_method,
+    method_legend,
+    remap_dict_keys,
 )
 
 
@@ -63,26 +74,39 @@ SWEEP_DEFAULT_RUNS = 10
 SWEEP_DEFAULT_NUM_POINTS = 20
 
 # Method names in a fixed display order (standard CP comparison).
-CP_METHODS: Tuple[str, ...] = (
-    "Uncoupled", "Coupled", "Coupled_ALS_NNLS", "PINV_BCD", "Structured_BCD",
-)
+# Taxonomy IDs: 1a=als/soft, 1b=als/nnls, 4c=struct/pinv, 6c=extrap/pinv.
+CP_METHODS: Tuple[str, ...] = CP_METHOD_IDS
 
-# Strong mild/sweep performers (drop PINV_BCD / BW). Override via env
-# THESIS_CP_METHODS=Uncoupled,Coupled,Coupled_ALS_NNLS,Structured_BCD
-PROMISING_CP_METHODS: Tuple[str, ...] = (
-    "Uncoupled", "Coupled", "Coupled_ALS_NNLS", "Structured_BCD",
-)
+# Strong mild/sweep performers. Override via env
+# THESIS_CP_METHODS=Uncoupled,1a,1b,4c,6c  (legacy names also accepted)
+# BW_multistream is never dropped from plots/checkpoints when data exists.
+# Note: ``active_cp_methods`` always injects ``1a`` (legacy Coupled baseline).
+PROMISING_CP_METHODS: Tuple[str, ...] = PROMISING_CP_METHOD_IDS
 
 
 def active_cp_methods() -> Tuple[str, ...]:
-    """CP method panel for sweeps (env ``THESIS_CP_METHODS`` or default)."""
+    """CP method panel for sweeps (env ``THESIS_CP_METHODS`` or default).
+
+    Legacy Coupled CPD (``1a``) is **always** included: it is the baseline
+    for all coupled CPD variants, even when the panel also has ``1b`` / ``6c``
+    etc.
+    """
     import os
     raw = os.environ.get("THESIS_CP_METHODS", "").strip()
     if not raw:
-        return CP_METHODS
-    if raw.lower() in {"promising", "promising_cp"}:
-        return PROMISING_CP_METHODS
-    return tuple(m.strip() for m in raw.split(",") if m.strip())
+        methods = CP_METHODS
+    elif raw.lower() in {"promising", "promising_cp"}:
+        methods = PROMISING_CP_METHODS
+    else:
+        methods = canonicalize_methods(m.strip() for m in raw.split(",") if m.strip())
+
+    methods = list(methods)
+    if "1a" not in methods:
+        if "Uncoupled" in methods:
+            methods.insert(methods.index("Uncoupled") + 1, "1a")
+        else:
+            methods.insert(0, "1a")
+    return tuple(methods)
 
 # Optional classical baseline (multistream shared-T EM).
 BW_METHOD = "BW_multistream"
@@ -92,12 +116,12 @@ DEFAULT_PERM_BRUTE_MAX_K = 6
 
 # BCD solver variants (no warm-start; fair cold-start comparison).
 HARD_VARIANT_METHODS: Tuple[str, ...] = (
-    "Coupled",
-    "PINV_BCD",
-    "PINV_BCD_Lambda",
-    "NNLS_BCD",
-    "Mirror_BCD",
-    "Structured_BCD",
+    "1a",
+    "3c",
+    "3c_lambda",
+    "3b",
+    "3d",
+    "4b",
 )
 
 # Default λ_T grid for spread × lambda sweeps (PINV_BCD Tikhonov strength).
@@ -118,6 +142,81 @@ def with_optional_bw(
     if not include_bw or BW_METHOD in methods:
         return methods
     return methods + (BW_METHOD,)
+
+
+def methods_with_stored_data(
+    errors: Optional[Mapping[str, Sequence[Sequence[Any]]]],
+) -> Tuple[str, ...]:
+    """Method names that have at least one stored trial error in ``errors``."""
+    if not errors:
+        return ()
+    out: List[str] = []
+    for m, rows in errors.items():
+        if any(len(row) > 0 for row in rows):
+            out.append(str(m))
+    return tuple(out)
+
+
+def ordered_sweep_methods(methods: Iterable[str]) -> Tuple[str, ...]:
+    """
+    Stable legend/plot order: CP panel, optional legacy curves, BW last.
+
+    ``BW_multistream`` is always last when present — industry-standard baseline.
+    """
+    methods = canonicalize_methods(methods)
+    preferred = CP_METHODS + (
+        "1b", "4b", "4c", "4d", "4g", "6a", "6b", "6c", "6g",
+        "3b", "3d", "3c", "3c_lambda",
+    ) + (BW_METHOD,)
+    seen: set[str] = set()
+    out: List[str] = []
+    for m in preferred:
+        if m in methods and m not in seen:
+            out.append(m)
+            seen.add(m)
+    for m in methods:
+        if m not in seen:
+            out.append(m)
+            seen.add(m)
+    return tuple(out)
+
+
+def merge_sweep_methods(*parts: Iterable[str]) -> Tuple[str, ...]:
+    """Union method names with ``ordered_sweep_methods`` ordering."""
+    combined: List[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        for m in part:
+            if m not in seen:
+                combined.append(m)
+                seen.add(m)
+    return ordered_sweep_methods(combined)
+
+
+def plot_methods_from_summary(
+    summary: Mapping[str, Any],
+    *,
+    payload: Optional[Mapping[str, Any]] = None,
+    active: Optional[Tuple[str, ...]] = None,
+) -> Tuple[str, ...]:
+    """
+    Methods to draw on sweep plots.
+
+    Plot **whatever has stored data** (including ``BW_multistream`` and older
+    panel members like ``3c``), even if the current fit panel
+    (``THESIS_CP_METHODS``) omits them.  ``active`` only affects legend order
+    when those methods also have data.
+    """
+    errors = (payload or {}).get("errors") if payload else None
+    stored = methods_with_stored_data(errors)
+    # Prefer data-backed methods; active panel only orders / supplements.
+    keys = merge_sweep_methods(
+        stored,
+        summary.keys(),
+        active if active is not None else (),
+    )
+    # Drop methods with no usable summary (empty after a bad checkpoint).
+    return tuple(m for m in keys if m in summary)
 
 
 def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
@@ -145,11 +244,48 @@ def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
 
 def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
     """Extract BW options from a parsed argparse namespace."""
+    include_bw = bool(getattr(args, "include_bw", False))
+    if not include_bw:
+        env = os.environ.get("INCLUDE_BW", "").strip()
+        if env in {"1", "true", "True", "yes", "YES"}:
+            include_bw = True
     return dict(
-        include_bw=bool(getattr(args, "include_bw", False)),
+        include_bw=include_bw,
         bw_max_iter=int(getattr(args, "bw_max_iter", 100)),
         bw_max_samples=getattr(args, "bw_max_samples", None),
         bw_runs=getattr(args, "bw_runs", None),
+    )
+
+
+def add_jpt_cache_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Disk-cache flags for empirical JPTs / sequences (see ``jpt_cache``)."""
+    g = parser.add_argument_group("JPT disk cache")
+    g.add_argument(
+        "--force-regenerate-jpts",
+        action="store_true",
+        help="Ignore cached JPTs and resample (still overwrites the cache "
+             "entry unless --no-jpt-cache). Use for wall-time comparisons vs "
+             "BW where generation cost must be included.",
+    )
+    g.add_argument(
+        "--no-jpt-cache",
+        action="store_true",
+        help="Disable JPT disk cache entirely (neither read nor write).",
+    )
+    g.add_argument(
+        "--jpt-cache-dir",
+        type=str,
+        default=None,
+        help="Override cache root (default: tests/output/jpt_cache).",
+    )
+
+
+def jpt_cache_kwargs_from_args(args: argparse.Namespace) -> Dict:
+    """Extract JPT-cache options for ``run_sweep`` / ``make_problem``."""
+    return dict(
+        use_cache=not bool(getattr(args, "no_jpt_cache", False)),
+        force_regenerate=bool(getattr(args, "force_regenerate_jpts", False)),
+        cache_dir=getattr(args, "jpt_cache_dir", None),
     )
 
 
@@ -171,20 +307,20 @@ def format_lambda_T(lam: float) -> str:
 
 
 def pinv_bcd_lambda_method_name(lam: float) -> str:
-    """Display name for PINV_BCD at a fixed λ_T."""
-    return f"PINV_BCD λ={format_lambda_T(lam)}"
+    """Display/data name for 3c (bcd/pinv) at a fixed λ_T."""
+    return f"3c λ={format_lambda_T(lam)}"
 
 
 def structured_bcd_lambda_method_name(lam: float) -> str:
-    """Display name for Structured_BCD at a fixed λ_T."""
-    return f"Structured_BCD λ={format_lambda_T(lam)}"
+    """Display/data name for 4b (struct/nnls) at a fixed λ_T."""
+    return f"4b λ={format_lambda_T(lam)}"
 
 
 def spread_lambda_methods(
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
 ) -> Tuple[str, ...]:
-    """Uncoupled, Coupled, Structured_BCD, plus PINV_BCD per λ_T."""
-    return ("Uncoupled", "Coupled", "Structured_BCD") + tuple(
+    """Uncoupled, 1a, 4b, plus 3c per λ_T."""
+    return ("Uncoupled", "1a", "4b") + tuple(
         pinv_bcd_lambda_method_name(lam) for lam in lambda_values
     )
 
@@ -203,8 +339,12 @@ def build_spread_lambda_palette(
     from hmm_lib.utils.plot.style import MATLAB_LINES
 
     palette = dict(_DEFAULT_PALETTE)
-    pinv_lam = [m for m in methods if m.startswith("PINV_BCD λ=")]
-    # Skip blue/orange/yellow used by Uncoupled / Coupled_ALS / Coupled.
+    pinv_lam = [
+        m for m in methods
+        if canonicalize_method(m).startswith("3c λ=")
+        or str(m).startswith("PINV_BCD λ=")
+    ]
+    # Skip blue/orange/yellow used by Uncoupled / 1b / 1a.
     lam_colors = (
         MATLAB_LINES[4], MATLAB_LINES[5], MATLAB_LINES[3], MATLAB_LINES[6],
         MATLAB_LINES[0], MATLAB_LINES[1], MATLAB_LINES[2],
@@ -293,15 +433,55 @@ def make_problem(
     epsilon: float = 0.1,
     emission_spread: float = 2.0,
     seed: Optional[int] = None,
+    *,
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir: Optional[str] = None,
+    store_data: bool = True,
 ) -> Tuple[HMM, List[np.ndarray], List[np.ndarray]]:
     """
     Generate a random HMM, sample length-m sequences, and build empirical JPTs.
+
+    When ``use_cache`` is True (default), looks under ``tests/output/jpt_cache``
+    (or ``cache_dir``) for a matching ``(K,D,N,m,ε,spread,seed)`` NPZ and
+    reuses it.  On a miss, generates and writes the NPZ for next time.
+
+    ``force_regenerate=True`` skips the cache read (always resample) but still
+    overwrites the NPZ when ``use_cache`` is True.  Use this for wall-time
+    sweeps that must include sampling cost (e.g. CPD vs Baum–Welch on
+    emissions / sample-size axes).
 
     Returns
     -------
     hmm, jpts, data
         ``data`` is the raw per-channel observation list (needed for Baum–Welch).
+        Cached entries always store ``data`` when ``store_data=True`` (default).
     """
+    from tests.common.jpt_cache import (
+        DEFAULT_JPT_CACHE_DIR,
+        load_problem,
+        problem_cache_path,
+        save_problem,
+    )
+
+    if seed is None:
+        # Unseeded calls are not cacheable (non-reproducible).
+        use_cache = False
+
+    cache_root = cache_dir if cache_dir is not None else str(DEFAULT_JPT_CACHE_DIR)
+    path = None
+    if use_cache and seed is not None:
+        path = problem_cache_path(
+            K=K, D=D, N=N, m=m, epsilon=epsilon,
+            emission_spread=emission_spread, seed=int(seed),
+            cache_dir=cache_root,
+        )
+        if path.is_file() and not force_regenerate:
+            hmm, jpts, data = load_problem(path)
+            if data is not None or not store_data:
+                return hmm, jpts, data if data is not None else []
+            # Partial cache (JPTs only) while caller needs sequences — regenerate.
+
     rng = np.random.default_rng(seed)
     hmm = HMM.random(
         K=K, D=D, N=N,
@@ -312,8 +492,15 @@ def make_problem(
     sampler = sample_hmm_fast if m >= 100_000 else sample_hmm
     data = sampler(hmm, m=m, rng=rng)
     jpts = JPTBuilder.empirical_set(data, D=D).arrays()
-    return hmm, jpts, data
 
+    if use_cache and seed is not None and path is not None:
+        save_problem(
+            path, hmm, jpts,
+            data if store_data else None,
+            K=K, D=D, N=N, m=m,
+            epsilon=epsilon, emission_spread=emission_spread, seed=int(seed),
+        )
+    return hmm, jpts, data
 
 def _score_aligned(
     name: str,
@@ -415,14 +602,12 @@ def fit_cp_methods(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD CPDs.
+    Fit Uncoupled, 1a, 1b, 3c, and 4b CPDs (taxonomy IDs).
 
-    PINV_BCD and Structured_BCD default to **cold start**
-    (``hard_warm_start=False``). Pass ``hard_warm_start=True`` to initialize
-    them from the Coupled fit.
+    3c and 4b default to **cold start** (``hard_warm_start=False``).
+    Pass ``hard_warm_start=True`` to initialize them from the 1a fit.
 
-    ``perm_method`` controls internal (cross-channel) state alignment for
-    Uncoupled, Coupled, Coupled_ALS_NNLS, PINV_BCD, and Structured_BCD.
+    ``perm_method`` controls internal (cross-channel) state alignment.
     Matching is always on transition matrices ``T`` with one joint
     row/column permutation (``T[i,j] <- T[perm[i], perm[j]]``).
     Brute-force K! search is exact but costs O(K! * K^2) per call, which
@@ -433,21 +618,29 @@ def fit_cp_methods(
 
     ``seed`` is the default init RNG seed for every method.  Optional
     ``init_seeds`` overrides that per method name (for init-stability studies
-    on a fixed problem).
+    on a fixed problem). Legacy method names in ``init_seeds`` are accepted.
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
 
+    # Normalize init_seeds keys so legacy and taxonomy IDs both match.
+    init_map: Dict[str, int] = {}
+    if init_seeds:
+        for k, v in init_seeds.items():
+            init_map[canonicalize_method(str(k))] = int(v)
+
     def _rng(method: str):
-        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+        return np.random.default_rng(
+            method_init_seed(seed, init_map, canonicalize_method(method))
+        )
 
     rng_u = _rng("Uncoupled")
-    rng_c = _rng("Coupled")
-    rng_a = _rng("Coupled_ALS_NNLS")
-    rng_h = _rng("PINV_BCD")
-    rng_s = _rng("Structured_BCD")
+    rng_c = _rng("1a")
+    rng_a = _rng("1b")
+    rng_h = _rng("3c")
+    rng_s = _rng("4b")
 
-    wanted = set(active_cp_methods())
+    wanted = set(canonicalize_methods(active_cp_methods()))
     out = {}
 
     if "Uncoupled" in wanted:
@@ -456,8 +649,8 @@ def fit_cp_methods(
             perm_method=perm_method, rng=rng_u,
             store_jpt_recon_history=False,
         ).fit(jpts)
-    if "Coupled" in wanted:
-        out["Coupled"] = CoupledCPD(
+    if "1a" in wanted:
+        out["1a"] = CoupledCPD(
             K=K, max_iter=max_iter, tol=tol,
             perm_method=perm_method, rng=rng_c,
             store_jpt_recon_history=False,
@@ -467,31 +660,60 @@ def fit_cp_methods(
         init=hard_init, init_epsilon=hard_init_epsilon,
         store_jpt_recon_history=False,
     )
-    r_c_ws = out.get("Coupled")
-    if "Coupled_ALS_NNLS" in wanted:
-        out["Coupled_ALS_NNLS"] = Coupled_ALS_NNLS_CPD(
+    r_c_ws = out.get("1a")
+    if "1b" in wanted:
+        out["1b"] = Coupled_ALS_NNLS_CPD(
             K=K, max_iter=max_iter, tol=tol,
             rng=rng_a, alpha=structured_alpha,
             warm_start=r_c_ws if hard_warm_start else None,
             lambda_T=hard_lambda_T,
             store_jpt_recon_history=False,
         ).fit(jpts)
-    if "PINV_BCD" in wanted:
-        out["PINV_BCD"] = PINV_BCD_CPD(
+    if "3c" in wanted:
+        out["3c"] = PINV_BCD_CPD(
             rng=rng_h, **hard_kw,
             warm_start=r_c_ws if hard_warm_start else None,
             lambda_T=hard_lambda_T,
             perm_method=perm_method,
             align_signal=align_signal,
         ).fit(jpts)
-    if "Structured_BCD" in wanted:
-        out["Structured_BCD"] = Structured_BCD_CPD(
+    if "4b" in wanted:
+        out["4b"] = Structured_BCD_CPD(
             rng=rng_s, **hard_kw,
             warm_start=r_c_ws if hard_warm_start else None,
             lambda_T=0.0, alpha=structured_alpha,
             perm_method=perm_method,
             align_signal=align_signal,
         ).fit(jpts)
+
+    # Generic taxonomy combos (e.g. 6a/6b extrap) via the composable registry.
+    from hmm_lib.solvers.coupled.naming import combo_parts
+    from hmm_lib.solvers.coupled.registry import make_solver
+
+    for mid in sorted(wanted):
+        if mid in out or mid in ("Uncoupled",):
+            continue
+        try:
+            fit, coupling = combo_parts(mid)
+        except KeyError:
+            continue
+        kw = dict(
+            K=K,
+            max_iter=max_iter,
+            tol=tol,
+            perm_method=perm_method,
+            store_jpt_recon_history=False,
+            rng=_rng(mid),
+            alpha=structured_alpha,
+            lambda_T=0.0,
+        )
+        if fit == "cpd_als_extrap":
+            kw["momentum_beta"] = 0.1
+        if coupling in ("soft_probe", "probe_consensus"):
+            kw["rho"] = 0.85
+        else:
+            kw["rho"] = 0.0
+        out[mid] = make_solver(fit, coupling, **kw).fit(jpts)
     return out
 
 
@@ -651,7 +873,7 @@ def trial_fit_npz_path(
     trial_idx: int,
     method: str,
 ) -> str:
-    safe = method.replace("/", "_").replace(" ", "_")
+    safe = file_safe_method(method)
     return os.path.join(
         fits_dir, f"v{value_idx:03d}_t{trial_idx:02d}_{safe}.npz",
     )
@@ -730,6 +952,175 @@ def load_trial_fit_artifact(path: str) -> Dict[str, Any]:
     if "n_channels" in out:
         out["O"] = [out.pop(f"O_{n}") for n in range(out["n_channels"])]
     return out
+
+
+def _scan_fits_trial_scores(
+    fits_dir: str,
+) -> Dict[str, Dict[int, Dict[int, Tuple[float, float]]]]:
+    """
+    Scan ``*_fits/`` NPZs → ``{method: {value_idx: {trial_idx: (err, time)}}}``.
+    """
+    import glob
+    import re
+
+    npz_re = re.compile(r"^v(\d+)_t(\d+)_(.+)\.npz$")
+    by_method: Dict[str, Dict[int, Dict[int, Tuple[float, float]]]] = {}
+    for npz_path in glob.glob(os.path.join(fits_dir, "v*_t*_*.npz")):
+        m = npz_re.match(os.path.basename(npz_path))
+        if not m:
+            continue
+        vi, ti = int(m.group(1)), int(m.group(2))
+        method = canonicalize_method(m.group(3))
+        art = load_trial_fit_artifact(npz_path)
+        # Prefer embedded method name when present (canonicalizes legacy files).
+        if "method" in art:
+            method = canonicalize_method(str(art["method"]))
+        by_method.setdefault(method, {}).setdefault(vi, {})[ti] = (
+            float(art["total_err"]),
+            float(art["elapsed_s"]),
+        )
+    return by_method
+
+
+def restore_methods_from_fits(
+    results_path: str,
+    *,
+    methods: Optional[Iterable[str]] = None,
+    dry_run: bool = False,
+) -> int:
+    """
+    Re-inject trial scores from companion ``*_fits/`` NPZs into the sweep JSON.
+
+    Used when a checkpoint was rewritten with a narrower method panel (e.g.
+    ``THESIS_CP_METHODS=promising``) but per-trial artifacts for dropped
+    methods (``3c``, ``BW_multistream``, …) still exist on disk.
+
+    If ``methods`` is given, only those names are considered; otherwise every
+    method present in the fits directory is eligible.
+    """
+    path = os.path.abspath(results_path)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(path)
+
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+
+    fits_dir = payload.get("fits_dir") or fits_dir_for_results_json(path)
+    if not os.path.isdir(fits_dir):
+        return 0
+
+    scanned = _scan_fits_trial_scores(fits_dir)
+    if not scanned:
+        return 0
+
+    wanted: Optional[set[str]] = None
+    if methods is not None:
+        wanted = set(canonicalize_methods(methods))
+
+    n_values = len(payload["sweep_values"])
+    errors = remap_dict_keys(dict(payload.get("errors") or {}))
+    times = remap_dict_keys(dict(payload.get("times") or {}))
+    restored_names: List[str] = []
+    n_restored = 0
+
+    for method, by_vi in sorted(scanned.items()):
+        if wanted is not None and method not in wanted:
+            continue
+        n_npz = sum(len(trial_map) for trial_map in by_vi.values())
+        existing = errors.get(method) or []
+        n_stored = sum(len(row) for row in existing)
+        # Skip if JSON already has at least as many finite scores as NPZs.
+        n_finite = sum(
+            sum(1 for x in row if x is not None and np.isfinite(float(x)))
+            for row in existing
+        )
+        if n_finite >= n_npz and method in methods_with_stored_data(errors):
+            continue
+
+        if method not in errors:
+            errors[method] = [[] for _ in range(n_values)]
+        if method not in times:
+            times[method] = [[] for _ in range(n_values)]
+        while len(errors[method]) < n_values:
+            errors[method].append([])
+        while len(times[method]) < n_values:
+            times[method].append([])
+
+        for vi, trial_map in sorted(by_vi.items()):
+            if vi >= n_values:
+                continue
+            max_ti = max(trial_map)
+            errs: List[float] = []
+            tms: List[float] = []
+            for ti in range(max_ti + 1):
+                if ti in trial_map:
+                    err, elapsed = trial_map[ti]
+                    errs.append(err)
+                    tms.append(elapsed)
+                    n_restored += 1
+                else:
+                    errs.append(float("nan"))
+                    tms.append(float("nan"))
+            errors[method][vi] = errs
+            times[method][vi] = tms
+        restored_names.append(method)
+
+    if n_restored == 0:
+        return 0
+
+    merged_methods = merge_sweep_methods(
+        payload.get("methods") or (),
+        restored_names,
+        methods_with_stored_data(errors),
+    )
+    raw, raw_time = _raw_from_dict_lists(
+        merged_methods, n_values, errors=errors, times=times,
+    )
+    summary = aggregate_sweep(list(payload["sweep_values"]), raw, methods=merged_methods)
+    if any(raw_time[m][0] for m in merged_methods if raw_time[m]):
+        _attach_timing(summary, list(payload["sweep_values"]), raw_time, merged_methods)
+
+    if dry_run:
+        return n_restored
+
+    plot = dict(payload.get("plot") or {})
+    # Prefer error bars on subsequent replots (matches time panel).
+    if not plot.get("style"):
+        plot["style"] = "errorbar"
+
+    save_sweep_results(
+        path,
+        sweep_name=str(payload["sweep_name"]),
+        param_name=str(payload["param_name"]),
+        sweep_values=list(payload["sweep_values"]),
+        methods=merged_methods,
+        raw=raw,
+        raw_time=raw_time,
+        meta=payload.get("meta"),
+        plot=plot,
+        summary=summary,
+        problem_seeds=(
+            _problem_seeds_from_lists(n_values, payload["problem_seeds"])
+            if payload.get("problem_seeds") else None
+        ),
+    )
+    return n_restored
+
+
+def restore_bw_from_fits(
+    results_path: str,
+    *,
+    dry_run: bool = False,
+) -> int:
+    """
+    Re-inject ``BW_multistream`` trial scores from companion ``*_fits/`` NPZs.
+
+    Thin wrapper around :func:`restore_methods_from_fits` for backward
+    compatibility.
+    """
+    return restore_methods_from_fits(
+        results_path, methods=(BW_METHOD,), dry_run=dry_run,
+    )
 
 
 def _json_safe(obj: Any) -> Any:
@@ -882,10 +1273,18 @@ def save_sweep_results(
     to generate the shared HMM/JPT for each trial (init seeds default to this).
     """
     n_values = len(sweep_values)
+    methods = canonicalize_methods(methods)
+    # Remap raw dicts if callers still used legacy keys.
+    if raw:
+        raw = {canonicalize_method(k): v for k, v in raw.items()}
+    if raw_time:
+        raw_time = {canonicalize_method(k): v for k, v in raw_time.items()}
     errors, times = _dict_lists_from_raw(methods, n_values, raw, raw_time)
     if summary is None:
         summary = aggregate_sweep(sweep_values, raw, methods=methods)
         _attach_timing(summary, sweep_values, raw_time, methods)
+    else:
+        summary = remap_dict_keys(summary)
 
     n_done = sum(len(raw[methods[0]][i]) for i in range(n_values)) if methods else 0
     fits_dir = fits_dir_for_results_json(path)
@@ -920,13 +1319,24 @@ def save_sweep_results(
 
 def load_sweep_results(
     path: str,
+    *,
+    restore_bw: bool = True,
+    restore_fits: bool = True,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]], Dict[str, Any]]:
     """
     Load a sweep JSON into ``(sweep_values, summary, payload)``.
 
     ``summary`` is rebuilt from per-trial ``errors`` / ``times`` so box/band
     styles have the full trial lists.
+
+    When ``restore_fits`` is True (default), any method with companion
+    ``*_fits/`` NPZs missing from the JSON is re-injected (covers BW and
+    dropped CP panel members such as ``3c``).  ``restore_bw`` is kept for
+    backward compatibility and is implied by ``restore_fits``.
     """
+    if restore_fits or restore_bw:
+        # Always try a full fits restore; cheap no-op when JSON is complete.
+        restore_methods_from_fits(path)
     with open(path, "r", encoding="utf-8") as f:
         payload = json.load(f)
     if int(payload.get("schema_version", 0)) > SWEEP_JSON_SCHEMA:
@@ -934,11 +1344,21 @@ def load_sweep_results(
             f"Unsupported sweep JSON schema_version="
             f"{payload.get('schema_version')} in {path}"
         )
+    # Normalize legacy method names → taxonomy IDs in-memory.
+    payload["methods"] = list(canonicalize_methods(payload.get("methods") or ()))
+    payload["errors"] = remap_dict_keys(payload.get("errors") or {})
+    payload["times"] = remap_dict_keys(payload.get("times") or {})
+    if payload.get("summary"):
+        payload["summary"] = remap_dict_keys(payload["summary"])
     sweep_values = list(payload["sweep_values"])
-    methods = tuple(payload.get("methods") or list(payload.get("errors", {})))
+    errors = payload.get("errors") or {}
+    methods = merge_sweep_methods(
+        payload.get("methods") or (),
+        methods_with_stored_data(errors),
+    )
     raw, raw_time = _raw_from_dict_lists(
         methods, len(sweep_values),
-        errors=payload.get("errors"),
+        errors=errors,
         times=payload.get("times"),
     )
     summary = aggregate_sweep(sweep_values, raw, methods=methods)
@@ -959,20 +1379,24 @@ def try_resume_raw(
     Dict[str, Dict[int, List[float]]],
     int,
     Dict[int, List[int]],
+    Tuple[str, ...],
 ]:
     """
     Load checkpoint raw arrays when ``resume`` and the file exists.
 
-    Returns ``(raw, raw_time, n_skipped, problem_seeds)``.  Validates that
+    Returns ``(raw, raw_time, n_skipped, problem_seeds, methods)``.  Validates that
     sweep_values and key meta fields (``m``, ``K``, ``D``, ``N``, …) match the
     checkpoint so later ``--runs`` extensions can append trials without mixing
     setups.
+
+    Stored methods from the checkpoint (especially ``BW_multistream``) are merged
+    into ``methods`` so resume/replot never drops existing baseline data.
     """
     n_values = len(sweep_values)
     raw, raw_time = _raw_from_dict_lists(methods, n_values)
     problem_seeds = _empty_problem_seeds(n_values)
     if not (resume and path and os.path.isfile(path)):
-        return raw, raw_time, 0, problem_seeds
+        return raw, raw_time, 0, problem_seeds, methods
 
     with open(path, "r", encoding="utf-8") as f:
         payload = json.load(f)
@@ -987,7 +1411,7 @@ def try_resume_raw(
             f"the current grid.",
             file=sys.stderr,
         )
-        return raw, raw_time, 0, problem_seeds
+        return raw, raw_time, 0, problem_seeds, methods
 
     if expected_meta:
         prev_meta = dict(payload.get("meta") or {})
@@ -1018,34 +1442,39 @@ def try_resume_raw(
                     f"{path}: checkpoint={prev!r}, current={expected_meta[key]!r}.",
                     file=sys.stderr,
                 )
-                return raw, raw_time, 0, problem_seeds
+                return raw, raw_time, 0, problem_seeds, methods
 
-    prev_methods = tuple(payload.get("methods") or [])
-    for m in methods:
-        if m not in prev_methods and m not in (payload.get("errors") or {}):
+    errors = payload.get("errors") or {}
+    merged = merge_sweep_methods(
+        methods,
+        payload.get("methods") or (),
+        methods_with_stored_data(errors),
+    )
+    for m in merged:
+        if m not in methods and m not in errors:
             print(
                 f"WARNING: method {m!r} missing from checkpoint; starting empty.",
                 file=sys.stderr,
             )
 
     raw, raw_time = _raw_from_dict_lists(
-        methods, n_values,
-        errors=payload.get("errors"),
+        merged, n_values,
+        errors=errors,
         times=payload.get("times"),
     )
-    n_skipped = sum(len(raw[methods[0]][i]) for i in range(n_values))
+    n_skipped = sum(len(raw[merged[0]][i]) for i in range(n_values)) if merged else 0
     stored = payload.get("problem_seeds")
     if stored:
         problem_seeds = _problem_seeds_from_lists(n_values, stored)
     else:
-        n_done = [len(raw[methods[0]][i]) for i in range(n_values)]
+        n_done = [len(raw[merged[0]][i]) for i in range(n_values)] if merged else []
         problem_seeds = _synthesize_problem_seeds(
             n_values=n_values,
             n_done_per_value=n_done,
             meta=dict(payload.get("meta") or {}),
         )
     print(f"Resuming from {path}  ({n_skipped} trials already done)")
-    return raw, raw_time, n_skipped, problem_seeds
+    return raw, raw_time, n_skipped, problem_seeds, merged
 
 
 def _trial_already_done(
@@ -1080,6 +1509,9 @@ def _backfill_bw_multistream(
     plot: Optional[Dict[str, Any]],
     make_problem_fn=None,
     problem_cfg_fn=None,
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir: Optional[str] = None,
 ) -> int:
     """
     Append missing ``BW_multistream`` scores onto CP-only checkpoints.
@@ -1095,6 +1527,11 @@ def _backfill_bw_multistream(
 
     make_fn = make_problem_fn or make_problem
     n_filled = 0
+    cache_kw = dict(
+        use_cache=use_cache,
+        force_regenerate=force_regenerate,
+        cache_dir=cache_dir,
+    )
 
     for i, v in enumerate(sweep_values):
         if problem_cfg_fn is not None:
@@ -1116,7 +1553,9 @@ def _backfill_bw_multistream(
 
             t0 = time.perf_counter()
             with quiet_nested_tqdm():
-                hmm, _jpts, data = make_fn(seed=problem_seed, **problem_cfg)
+                hmm, _jpts, data = make_fn(
+                    seed=problem_seed, **problem_cfg, **cache_kw,
+                )
                 perm_method = "brute" if hmm.K <= 6 else "qap"
                 scored: List[TrialResult] = []
                 _maybe_bw_trial(
@@ -1238,23 +1677,29 @@ def fit_hard_variants(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Coupled (baseline) and cold-start BCD variants.
+    Fit 1a (baseline) and cold-start BCD variants (3b/3c/3d/4b).
 
     All BCD solvers use identity-perturbed init and **no warm-start**.
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
 
-    def _rng(method: str):
-        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+    init_map: Dict[str, int] = {}
+    if init_seeds:
+        for k, v in init_seeds.items():
+            init_map[canonicalize_method(str(k))] = int(v)
 
-    rng_c = _rng("Coupled")
-    rng_h = _rng("PINV_BCD")
-    rng_s = _rng("Structured_BCD")
-    # PINV_BCD_Lambda / NNLS / Mirror share PINV_BCD's seed unless overridden.
-    rng_lam = _rng("PINV_BCD_Lambda")
-    rng_nnls = _rng("NNLS_BCD")
-    rng_mirror = _rng("Mirror_BCD")
+    def _rng(method: str):
+        return np.random.default_rng(
+            method_init_seed(seed, init_map, canonicalize_method(method))
+        )
+
+    rng_c = _rng("1a")
+    rng_h = _rng("3c")
+    rng_s = _rng("4b")
+    rng_lam = _rng("3c_lambda")
+    rng_nnls = _rng("3b")
+    rng_mirror = _rng("3d")
 
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -1283,12 +1728,12 @@ def fit_hard_variants(
     ).fit(jpts)
 
     return {
-        "Coupled": r_c,
-        "PINV_BCD": r_hard,
-        "PINV_BCD_Lambda": r_lam,
-        "NNLS_BCD": r_nnls,
-        "Mirror_BCD": r_mirror,
-        "Structured_BCD": r_struct,
+        "1a": r_c,
+        "3c": r_hard,
+        "3c_lambda": r_lam,
+        "3b": r_nnls,
+        "3d": r_mirror,
+        "4b": r_struct,
     }
 
 
@@ -1353,18 +1798,24 @@ def fit_spread_lambda_comparison(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, Coupled, Structured_BCD (λ_T=0), and PINV_BCD
-    at each λ_T (cold start, no warm-start).
+    Fit Uncoupled, 1a, 4b (λ_T=0), and 3c at each λ_T (cold start).
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
 
+    init_map: Dict[str, int] = {}
+    if init_seeds:
+        for k, v in init_seeds.items():
+            init_map[canonicalize_method(str(k))] = int(v)
+
     def _rng(method: str):
-        return np.random.default_rng(method_init_seed(seed, init_seeds, method))
+        return np.random.default_rng(
+            method_init_seed(seed, init_map, canonicalize_method(method))
+        )
 
     rng_u = _rng("Uncoupled")
-    rng_c = _rng("Coupled")
-    rng_s = _rng("Structured_BCD")
+    rng_c = _rng("1a")
+    rng_s = _rng("4b")
 
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -1386,8 +1837,8 @@ def fit_spread_lambda_comparison(
     )
     out: Dict[str, "FitResult"] = {
         "Uncoupled": r_u,
-        "Coupled": r_c,
-        "Structured_BCD": Structured_BCD_CPD(**struct_kw).fit(jpts),
+        "1a": r_c,
+        "4b": Structured_BCD_CPD(**struct_kw).fit(jpts),
     }
     for lam in lambda_values:
         name = pinv_bcd_lambda_method_name(lam)
@@ -1670,7 +2121,7 @@ def print_sweep_table(
     if methods is None:
         methods = tuple(summary.keys())
     header = f"{param_name:>10s} | " + " | ".join(
-        f"{m:>22s}" for m in methods
+        f"{method_legend(m):>22s}" for m in methods
     )
     print(header)
     print("-" * len(header))
@@ -1716,6 +2167,9 @@ def run_sweep(
     meta: Optional[Dict[str, Any]] = None,
     plot: Optional[Dict[str, Any]] = None,
     param_name: Optional[str] = None,
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir: Optional[str] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     For each value in ``sweep_values``, set ``base_config[override_param] = v``,
@@ -1729,6 +2183,8 @@ def run_sweep(
     If ``results_path`` is set, per-trial errors/times are checkpointed to JSON
     after every trial (crash-safe).  Pass ``resume=True`` to skip completed
     trials from an existing file.
+
+    JPT disk cache (default on): see ``make_problem`` / ``--force-regenerate-jpts``.
     """
     if seeds is None:
         seeds = list(range(n_trials))
@@ -1755,6 +2211,9 @@ def run_sweep(
         resume=resume,
         meta=meta,
         plot=plot,
+        use_cache=use_cache,
+        force_regenerate=force_regenerate,
+        cache_dir=cache_dir,
     )
 
 
@@ -1778,6 +2237,9 @@ def run_custom_sweep(
     meta: Optional[Dict[str, Any]] = None,
     plot: Optional[Dict[str, Any]] = None,
     param_name: Optional[str] = None,
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir: Optional[str] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     Generic sweep runner: ``trial_fn(hmm, jpts, data=..., **solver_cfg) -> List[TrialResult]``.
@@ -1814,6 +2276,9 @@ def run_custom_sweep(
         resume=resume,
         meta=meta,
         plot=plot,
+        use_cache=use_cache,
+        force_regenerate=force_regenerate,
+        cache_dir=cache_dir,
     )
 
 
@@ -1838,12 +2303,15 @@ def _run_sweep_loop(
     resume: bool,
     meta: Optional[Dict[str, Any]],
     plot: Optional[Dict[str, Any]],
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir: Optional[str] = None,
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """Shared trial loop for ``run_sweep`` / ``run_custom_sweep``."""
     bw_runs_eff = (
         n_trials if bw_runs is None else max(0, min(int(bw_runs), n_trials))
     )
-    raw, raw_time, n_skipped, problem_seeds = try_resume_raw(
+    raw, raw_time, n_skipped, problem_seeds, methods = try_resume_raw(
         results_path,
         sweep_values=sweep_values,
         methods=methods,
@@ -1866,6 +2334,16 @@ def _run_sweep_loop(
     meta_out["bw_max_iter"] = int(bw_max_iter)
     if bw_max_samples is not None:
         meta_out["bw_max_samples"] = int(bw_max_samples)
+    meta_out["jpt_use_cache"] = bool(use_cache)
+    meta_out["jpt_force_regenerate"] = bool(force_regenerate)
+    if cache_dir is not None:
+        meta_out["jpt_cache_dir"] = str(cache_dir)
+
+    cache_kw = dict(
+        use_cache=use_cache,
+        force_regenerate=force_regenerate,
+        cache_dir=cache_dir,
+    )
 
     if include_bw:
         _backfill_bw_multistream(
@@ -1886,6 +2364,7 @@ def _run_sweep_loop(
             param_name=param_name,
             meta_out=meta_out,
             plot=plot,
+            **cache_kw,
         )
 
     total = len(sweep_values) * n_trials
@@ -1911,7 +2390,9 @@ def _run_sweep_loop(
             include_bw_trial = bool(include_bw) and (j < bw_runs_eff)
             with quiet_nested_tqdm():
                 t_trial0 = time.perf_counter()
-                hmm, jpts, data = make_problem(seed=problem_seed, **problem_cfg)
+                hmm, jpts, data = make_problem(
+                    seed=problem_seed, **problem_cfg, **cache_kw,
+                )
                 if trial_fn is None:
                     trials = trial_errors(
                         hmm, jpts,
@@ -2034,6 +2515,7 @@ def _plot_band(
         s = summary[m]
         color = pal.get(m, method_color(m, i))
         marker = METHOD_MARKERS.get(m, method_marker(m, i))
+        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
         med = s["median"]
         q10, q90 = s["q10"], s["q90"]
         if log_y:
@@ -2042,8 +2524,8 @@ def _plot_band(
             med = _safe_lower(med)
         ax.fill_between(x, q10, q90, color=color, alpha=0.20, linewidth=0)
         ax.plot(
-            x, med, "-" + marker, color=color, lw=2.0, ms=5.5,
-            mec="white", mew=0.8, label=m,
+            x, med, color=color, ls=ls, marker=marker, lw=2.0, ms=5.5,
+            mec="white", mew=0.8, label=method_legend(m),
         )
         for xi, vals in zip(x, s["trials"]):
             if len(vals) <= 1:
@@ -2088,6 +2570,24 @@ def _format_box_tick(v: float, *, log_x: bool) -> str:
     return f"{f:.3g}"
 
 
+def _apply_exact_xticks(ax, sweep_values, *, log_x: bool) -> None:
+    """Place major ticks exactly at run sweep values (no auto decade ticks)."""
+    from matplotlib.ticker import FixedFormatter, FixedLocator, NullLocator
+
+    x = np.asarray(sweep_values, dtype=float)
+    if x.size == 0:
+        return
+    labels = [_format_box_tick(float(v), log_x=log_x) for v in x]
+    rotate = len(x) > 12
+    ax.xaxis.set_major_locator(FixedLocator(x))
+    ax.xaxis.set_major_formatter(FixedFormatter(labels))
+    ax.xaxis.set_minor_locator(NullLocator())
+    for label in ax.get_xticklabels():
+        label.set_rotation(45 if rotate else 0)
+        label.set_ha("right" if rotate else "center")
+        label.set_fontsize(8 if rotate else 9)
+
+
 def perm_switch_x(
     sweep_values,
     *,
@@ -2128,7 +2628,7 @@ def perm_switch_x(
     return 0.5 * (float(idx_lo[-1]) + float(idx_hi[0]))
 
 
-def annotate_perm_switch(
+def draw_perm_switch(
     fig,
     axes,
     sweep_values,
@@ -2176,6 +2676,10 @@ def annotate_perm_switch(
         ha="center", va="bottom", fontsize=7.5, style="italic",
         color="0.25",
     )
+
+
+# Back-compat alias (avoid shadowing bool params named annotate_perm_switch).
+annotate_perm_switch = draw_perm_switch
 
 
 def _populated_sweep_indices(
@@ -2296,7 +2800,7 @@ def _plot_box(
             [], [], linestyle="none", marker=marker, markersize=7,
             color=color, markerfacecolor=color, alpha=0.9,
             markeredgecolor="white", markeredgewidth=0.45,
-            label=m,
+            label=method_legend(m),
         )
 
     ax.set_xticks(centers)
@@ -2338,6 +2842,7 @@ def _plot_time(
             continue
         color = pal.get(m, method_color(m, i))
         marker = METHOD_MARKERS.get(m, method_marker(m, i))
+        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
         mean = np.asarray(s["time_mean"], dtype=float)
         mask = np.isfinite(mean)
         if not np.any(mask):
@@ -2350,10 +2855,11 @@ def _plot_time(
             all_hi.append(hi[mask])
             yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
             ax.errorbar(
-                xm, ym, yerr=yerr, fmt="-" + marker, color=color, lw=2.0, ms=6.0,
+                xm, ym, yerr=yerr, color=color, ls=ls, marker=marker,
+                lw=2.0, ms=6.0,
                 capsize=3, capthick=1.0, elinewidth=1.0,
                 alpha=line_alpha, mec="white", mew=0.8, mfc=color,
-                label=m, zorder=2,
+                label=method_legend(m), zorder=2,
             )
         else:
             q10 = np.asarray(s["time_q10"], dtype=float)
@@ -2364,8 +2870,8 @@ def _plot_time(
                 xm, q10[mask], q90[mask], color=color, alpha=0.15, linewidth=0,
             )
             ax.plot(
-                xm, ym, "-" + marker, color=color, lw=2.0, ms=6.0,
-                alpha=line_alpha, mec="white", mew=0.8, label=m,
+                xm, ym, color=color, ls=ls, marker=marker, lw=2.0, ms=6.0,
+                alpha=line_alpha, mec="white", mew=0.8, label=method_legend(m),
             )
             for xi, vals in zip(x, s["time_trials"]):
                 vals = np.asarray(vals, dtype=float)
@@ -2505,6 +3011,7 @@ def _plot_errorbar(
         s = summary[m]
         color = pal.get(m, method_color(m, i))
         marker = METHOD_MARKERS.get(m, method_marker(m, i))
+        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
         mean = np.asarray(s["mean"], dtype=float)
         std = np.asarray(s["std"], dtype=float)
         mask = np.isfinite(mean)
@@ -2515,9 +3022,10 @@ def _plot_errorbar(
         all_hi.append(hi[mask])
         xm, ym = x[mask], mean[mask]
         yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
-        label = m if show_legend else None
+        label = method_legend(m) if show_legend else None
         ax.errorbar(
-            xm, ym, yerr=yerr, fmt="-" + marker, color=color, lw=2.0, ms=6.0,
+            xm, ym, yerr=yerr, color=color, ls=ls, marker=marker,
+            lw=2.0, ms=6.0,
             capsize=3, capthick=1.0, elinewidth=1.1,
             alpha=line_alpha, mec="white", mew=0.8, mfc=color,
             label=label, zorder=2,
@@ -2583,9 +3091,15 @@ def _plot_error_time_layout(
         ax_err.set_xlabel(xlabel)
 
     fig.suptitle(title, fontsize=12, fontweight="bold")
+    tick_ax = ax_time if ax_time is not None else ax_err
+    _apply_exact_xticks(tick_ax, sweep_values, log_x=log_x)
+    if ax_time is not None:
+        # sharex: keep top labels hidden but same locator
+        _apply_exact_xticks(ax_err, sweep_values, log_x=log_x)
+        plt.setp(ax_err.get_xticklabels(), visible=False)
     if annotate_perm_switch_k is not None:
         axes = (ax_err, ax_time) if ax_time is not None else (ax_err,)
-        annotate_perm_switch(
+        draw_perm_switch(
             fig, axes, sweep_values,
             brute_max_K=annotate_perm_switch_k, categorical=False,
         )
@@ -2656,7 +3170,7 @@ def _plot_box_time_layout(
     if annotate_perm_switch_k is not None and populated:
         plotted = x[populated]
         axes = (ax_err, ax_time) if ax_time is not None else (ax_err,)
-        annotate_perm_switch(
+        draw_perm_switch(
             fig, axes, plotted,
             brute_max_K=annotate_perm_switch_k, categorical=True,
         )
@@ -2683,6 +3197,11 @@ def plot_sweep(
 ) -> None:
     """
     Sweep visualisation: error and runtime stacked (2×1).
+
+    ``log_x`` is an explicit flag from the sweep script (usually
+    ``args.scale == "log"``), stored in the results JSON ``plot.log_x``.
+    Exact run values are always used as x-axis major ticks/labels on
+    continuous plots.
 
     ``style`` selects the **primary** figure written to ``save_path``:
       - ``"errorbar"`` (default): mean ± std lines (alpha ``line_alpha``) for
@@ -2711,8 +3230,12 @@ def plot_sweep(
     if style not in {"errorbar", "band", "box", "both"}:
         raise ValueError(f"unknown style {style!r}; use errorbar/band/box/both")
 
+    log_x = bool(log_x)
+
     if methods is None:
-        methods = tuple(summary.keys())
+        methods = ordered_sweep_methods(summary.keys())
+    else:
+        methods = ordered_sweep_methods(methods)
 
     x = np.asarray(sweep_values, dtype=float)
     perm_k = perm_brute_max_K if annotate_perm_switch else None
@@ -2775,9 +3298,14 @@ def plot_sweep(
             ax_time.set_xlabel(xlabel)
             ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
             plt.setp(ax.get_xticklabels(), visible=False)
+        tick_ax = ax_time if ax_time is not None else ax
+        _apply_exact_xticks(tick_ax, sweep_values, log_x=log_x)
+        if ax_time is not None:
+            _apply_exact_xticks(ax, sweep_values, log_x=log_x)
+            plt.setp(ax.get_xticklabels(), visible=False)
         if perm_k is not None:
             axes = (ax, ax_time) if ax_time is not None else (ax,)
-            annotate_perm_switch(
+            draw_perm_switch(
                 fig, axes, sweep_values,
                 brute_max_K=perm_k, categorical=False,
             )
