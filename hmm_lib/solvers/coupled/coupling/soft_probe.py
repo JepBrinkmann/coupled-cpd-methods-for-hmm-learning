@@ -9,7 +9,7 @@ import numpy as np
 
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.solvers.coupled.coupling.protocol import (
-    align_AOC_by_T_probes,
+    align_AOC_by_T_probes_ctx,
     project_cols,
 )
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
@@ -23,8 +23,8 @@ class SoftProbeCoupling:
             project_cols(np.linalg.pinv(state.O[n]) @ state.C[n], ctx)
             for n in range(ctx.N)
         ]
-        T_probes, state = align_AOC_by_T_probes(
-            state, T_probes, method=ctx.params.perm_method
+        T_probes, state = align_AOC_by_T_probes_ctx(
+            state, T_probes, ctx,
         )
 
         T_prev = state.T_prev if state.T_prev is not None else state.T

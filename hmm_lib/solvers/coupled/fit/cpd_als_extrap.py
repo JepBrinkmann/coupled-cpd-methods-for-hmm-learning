@@ -58,26 +58,16 @@ class CPDAlsExtrapFit:
             A_n, O_n, C_n = state.A[n], state.O[n], state.C[n]
 
             A_als = project_cols(als_update(ctx.P1[n], O_n, C_n), ctx)
-            A_ex = project_cols(
-                A_als + gamma * (A_als - self._A_als_prev[n]), ctx,
-            )
-            A_n = project_cols(
-                alpha * A_ex + (1.0 - alpha) * form2_A(O_n, T, pi), ctx,
-            )
+            A_ex = project_cols(A_als + gamma * (A_als - self._A_als_prev[n]), ctx)
+            A_n = project_cols(alpha * A_ex + (1.0 - alpha) * form2_A(O_n, T, pi), ctx)
 
             O_als = project_cols(als_update(ctx.P2[n], A_n, C_n), ctx)
-            O_ex = project_cols(
-                O_als + gamma * (O_als - self._O_als_prev[n]), ctx,
-            )
+            O_ex = project_cols(O_als + gamma * (O_als - self._O_als_prev[n]), ctx)
             O_n = O_ex
 
             C_als = project_cols(als_update(ctx.P3[n], A_n, O_n), ctx)
-            C_ex = project_cols(
-                C_als + gamma * (C_als - self._C_als_prev[n]), ctx,
-            )
-            C_n = project_cols(
-                alpha * C_ex + (1.0 - alpha) * (O_n @ T), ctx,
-            )
+            C_ex = project_cols(C_als + gamma * (C_als - self._C_als_prev[n]), ctx)
+            C_n = project_cols(alpha * C_ex + (1.0 - alpha) * (O_n @ T), ctx)
 
             self._A_als_prev[n] = A_als
             self._O_als_prev[n] = O_als

@@ -8,7 +8,7 @@ import numpy as np
 
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.solvers.coupled.coupling.protocol import (
-    align_AOC_by_T_probes,
+    align_AOC_by_T_probes_ctx,
     apply_lambda_T,
     project_cols,
     stack_OC,
@@ -29,7 +29,7 @@ class ManifoldPGCoupling:
             project_cols(np.linalg.pinv(state.O[n]) @ state.C[n], ctx)
             for n in range(ctx.N)
         ]
-        _, state = align_AOC_by_T_probes(state, T_probes, method=params.perm_method)
+        _, state = align_AOC_by_T_probes_ctx(state, T_probes, ctx)
 
         O_stack, C_stack = stack_OC(state.O, state.C)
         eta = params.md_step_T if params.md_step_T > 0.0 else _DEFAULT_ETA

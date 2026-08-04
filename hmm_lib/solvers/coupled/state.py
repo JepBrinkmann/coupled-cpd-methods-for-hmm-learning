@@ -33,6 +33,13 @@ class SolverParams:
     min_col_sum: float = 1e-8
     store_jpt_recon_history: bool = True
     verbose: bool = False
+    # Alignment reference among T-probes:
+    #   "prev_T"  — match each probe to previous shared T (default)
+    #   "medoid"  — orbit-distance medoid among probes
+    #   "first"   — legacy channel-0 reference
+    align_reference: str = "prev_T"
+    # Fraction of channels kept as inliers for probe_consensus coupling.
+    consensus_keep_frac: float = 0.75
 
 
 @dataclass

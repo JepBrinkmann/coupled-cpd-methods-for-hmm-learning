@@ -6,6 +6,7 @@ for the shared ``CouplingBlock`` protocol and helper utilities.
 """
 
 from hmm_lib.solvers.coupled.coupling.combined_form2 import CombinedForm2Coupling
+from hmm_lib.solvers.coupled.coupling.consensus import ConsensusCoupling
 from hmm_lib.solvers.coupled.coupling.manifold_pg import ManifoldPGCoupling
 from hmm_lib.solvers.coupled.coupling.protocol import CouplingBlock, FitBlock
 from hmm_lib.solvers.coupled.coupling.soft_probe import SoftProbeCoupling
@@ -22,4 +23,5 @@ __all__ = [
     "StackedMirrorCoupling",
     "ManifoldPGCoupling",
     "CombinedForm2Coupling",
+    "ConsensusCoupling",
 ]

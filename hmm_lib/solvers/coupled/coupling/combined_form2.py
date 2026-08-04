@@ -11,7 +11,7 @@ from scipy.optimize import nnls
 
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.solvers.coupled.coupling.protocol import (
-    align_AOC_by_T_probes,
+    align_AOC_by_T_probes_ctx,
     apply_lambda_T,
     project_cols,
     stack_OC,
@@ -35,7 +35,7 @@ class CombinedForm2Coupling:
             project_cols(np.linalg.pinv(state.O[n]) @ state.C[n], ctx)
             for n in range(N)
         ]
-        _, state = align_AOC_by_T_probes(state, T_probes, method=params.perm_method)
+        _, state = align_AOC_by_T_probes_ctx(state, T_probes, ctx)
 
         O_stack, C_stack = stack_OC(state.O, state.C)
 
