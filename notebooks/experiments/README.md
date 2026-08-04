@@ -14,6 +14,7 @@ owner story (or `results_browser` for a raw dump).
 | Notebook | Question |
 |----------|----------|
 | [`jpt_sampling_and_noise.ipynb`](jpt_sampling_and_noise.ipynb) | Sampling floor vs noise bias floor; tensor gallery; $m$/$D$/$\tau$/$\varepsilon$ saturation sliders |
+| [`jpt_manifold_denoising.ipynb`](jpt_manifold_denoising.ipynb) | Why $\widehat{\underline{\mathbf{P}}}$ is closer to $^{\infty}\underline{\mathbf{P}}$ than to $^{(m)}\underline{\mathbf{P}}$ |
 | [`noise_bias_floor.ipynb`](noise_bias_floor.ipynb) | Solver error vs $\\sigma_n$ under clean-$O$ |
 | [`sample_size.ipynb`](sample_size.ipynb) | Solver error vs $m$ (links JPT saturation explorer) |
 | [`emission_spread.ipynb`](emission_spread.ipynb) | Coupling gap vs spread / $\\phi$ |
