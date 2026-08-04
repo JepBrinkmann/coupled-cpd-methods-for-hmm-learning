@@ -33,13 +33,16 @@ import matplotlib.gridspec as gridspec
 from matplotlib.colors import LogNorm
 from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter
 import seaborn as sns
-from typing import List, Optional, Dict, Tuple, Union
+from typing import List, Optional, Dict, Tuple, Union, Sequence
 
 from hmm_lib.utils.plot.style import (
     MATLAB_LINES,
     method_color,
+    method_linestyle,
     method_marker,
 )
+from hmm_lib.solvers.coupled.naming import method_legend
+
 
 
 # ---------------------------------------------------------------------------
@@ -337,11 +340,12 @@ def plot_convergence_multi(
         if not hist:
             continue
         color = method_color(name, i)
-        marker = method_marker(name, i)
+        ls = method_linestyle(name, i)
         iters = np.arange(1, len(hist) + 1)
+        # Lines + dashes only: dense per-iter markers hide the stroke.
         ax.plot(
-            iters, hist, "-" + marker, color=color, lw=1.8, ms=5.5,
-            mec="white", mew=0.7, label=name, alpha=0.9,
+            iters, hist, color=color, ls=ls, lw=1.8,
+            label=method_legend(name), alpha=0.9,
         )
 
     if log_y:
@@ -370,12 +374,17 @@ def plot_jpt_convergence_normalized(
     floor_true: float,
     xlabel: str = "Iteration",
     ylabel: str = (
-        r"$\sum_n \|P_{\mathrm{ref}}^{(n)} - P_{\mathrm{rec}}^{(n)}\|_F"
-        r"\;/\; \sum_n \|P_{\mathrm{ref}}^{(n)}\|_F$"
+        r"$\sum_n \|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}"
+        r" - \widehat{\underline{\mathbf{P}}}^{(n)}\|_F"
+        r"\;/\; \sum_n \|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}\|_F$"
     ),
-    title_top: str = r"vs true $P$",
-    title_bottom: str = r"vs empirical $\hat P^{(m)}$",
-    floor_label: str = "Sampled JPT floor",
+    title_top: str = r"vs ${}^{\infty}\underline{\mathbf{P}}$",
+    title_bottom: str = r"vs ${}^{(m)}\underline{\mathbf{P}}$",
+    floor_label: (
+        r"Sampling floor "
+        r"$\|{}^{(m)}\underline{\mathbf{P}}-{}^{\infty}\underline{\mathbf{P}}\|"
+        r"/\|{}^{\infty}\underline{\mathbf{P}}\|$"
+    ),
     log_y: bool = True,
     log_x: bool = True,
     figsize: Optional[Tuple] = None,
@@ -385,12 +394,16 @@ def plot_jpt_convergence_normalized(
     """
     Normalized HMM JPT mismatch over iterations (2×1 grid).
 
-    **Top** — ``histories_true_ref`` ($P_{\\mathrm{ref}} = P_{\\mathrm{true}}$).
+    **Top** — ``histories_true_ref``
+    ($\\underline{\\mathbf{P}}_{\\mathrm{ref}} = {}^{\\infty}\\underline{\\mathbf{P}}$).
 
-    **Bottom** — ``histories_emp_ref`` ($P_{\\mathrm{ref}} = \\hat P^{(m)}$);
-    dashed line at ``floor_true`` $= \\|\\hat P^{(m)} - P_{\\mathrm{true}}\\|/\\|P_{\\mathrm{true}}\\|$.
+    **Bottom** — ``histories_emp_ref``
+    ($\\underline{\\mathbf{P}}_{\\mathrm{ref}} = {}^{(m)}\\underline{\\mathbf{P}}$);
+    dashed line at ``floor_true``
+    $= \\|{}^{(m)}\\underline{\\mathbf{P}} - {}^{\\infty}\\underline{\\mathbf{P}}\\|_F
+    / \\|{}^{\\infty}\\underline{\\mathbf{P}}\\|_F$.
 
-    See ``docs/theory/jpt.md`` (sampling floor and convergence).
+    See ``docs/theory/jpt.md`` / ``docs/theory/notation.md``.
     """
     fig, (ax_top, ax_bottom) = plt.subplots(
         2, 1, figsize=figsize or (8, 9), sharex=True, sharey=True,
@@ -401,11 +414,11 @@ def plot_jpt_convergence_normalized(
             if not hist:
                 continue
             color = method_color(name, i)
-            marker = method_marker(name, i)
+            ls = method_linestyle(name, i)
             iters = np.arange(1, len(hist) + 1)
             ax.plot(
-                iters, hist, "-" + marker, color=color, lw=1.8, ms=5.0,
-                mec="white", mew=0.7, label=name, alpha=0.9,
+                iters, hist, color=color, ls=ls, lw=1.8,
+                label=method_legend(name), alpha=0.9,
             )
         if show_floor:
             ax.axhline(
@@ -479,11 +492,10 @@ def plot_error_over_iterations(
     for i, (name, checkpoints) in enumerate(results_with_intermediate.items()):
         errors = [hmm_error(hmm_true, r)[error_key] for r in checkpoints]
         color = method_color(name, i)
-        marker = method_marker(name, i)
+        ls = method_linestyle(name, i)
         ax.plot(
             range(1, len(errors) + 1), errors,
-            "-" + marker, color=color, lw=1.8, ms=5.0,
-            mec="white", mew=0.7, label=name, alpha=0.9,
+            color=color, ls=ls, lw=1.8, label=method_legend(name), alpha=0.9,
         )
 
     if log_y:
@@ -536,7 +548,7 @@ def plot_error_bars(
         offset = (i - n_methods / 2 + 0.5) * width
         bars = ax.bar(
             x + offset, vals, width,
-            label=name,
+            label=method_legend(name),
             color=method_color(name, i),
             alpha=0.85, edgecolor="white", linewidth=0.5,
         )
@@ -1857,32 +1869,95 @@ def plot_jpt_convergence(
 
 def plot_emission_overlap(
     hmm,
-    channel: int = 0,
+    channel: Optional[Union[int, Sequence[int]]] = None,
     title: Optional[str] = None,
     figsize: Optional[Tuple] = None,
     show: bool = True,
     save_path: Optional[str] = None,
 ) -> plt.Figure:
     """
-    Pairwise cosine similarity matrix of emission matrix columns.
-    High similarity = states are hard to distinguish.
-    """
-    O = hmm.O[channel]
-    norms = np.linalg.norm(O, axis=0)
-    norms = np.where(norms < 1e-15, 1.0, norms)
-    O_norm = O / norms[np.newaxis, :]
-    gram = O_norm.T @ O_norm   # (K, K) cosine similarities
+    Pairwise cosine similarity of emission-matrix columns.
 
-    fig, ax = plt.subplots(figsize=figsize or (5, 4))
-    sns.heatmap(
-        gram, ax=ax, cmap="YlOrRd", vmin=0, vmax=1,
-        annot=True, fmt=".2f", linewidths=0.5,
-        cbar_kws={"label": "cosine similarity"},
-    )
-    ax.set_title(title or f"Emission overlap — channel {channel}", fontsize=11)
-    ax.set_xlabel("State k")
-    ax.set_ylabel("State k'")
-    plt.tight_layout()
+    High similarity = states are hard to distinguish.
+
+    Parameters
+    ----------
+    channel :
+        ``None`` (default) → one panel per channel.
+        ``int`` → that channel only.
+        sequence of ints → those channels in order.
+    """
+    N = len(hmm.O)
+    if channel is None:
+        channels = list(range(N))
+    elif isinstance(channel, (int, np.integer)):
+        channels = [int(channel)]
+    else:
+        channels = [int(c) for c in channel]
+    if not channels:
+        raise ValueError("channel list is empty")
+    for c in channels:
+        if c < 0 or c >= N:
+            raise ValueError(f"channel {c} out of range for N={N}")
+
+    def _gram(O: np.ndarray) -> np.ndarray:
+        norms = np.linalg.norm(O, axis=0)
+        norms = np.where(norms < 1e-15, 1.0, norms)
+        O_norm = O / norms[np.newaxis, :]
+        return O_norm.T @ O_norm
+
+    n = len(channels)
+    ncols = 1
+    nrows = 1
+    if n == 1:
+        fig_w, fig_h = figsize or (5.6, 4.2)
+        fig = plt.figure(figsize=(fig_w, fig_h))
+        gs = fig.add_gridspec(1, 2, width_ratios=[1.0, 0.045], wspace=0.12)
+        axes = [fig.add_subplot(gs[0, 0])]
+        cax = fig.add_subplot(gs[0, 1])
+    else:
+        ncols = min(n, 5)
+        nrows = int(np.ceil(n / ncols))
+        fig_w = figsize[0] if figsize else max(3.4 * ncols + 1.2, 7.0)
+        fig_h = figsize[1] if figsize else max(3.1 * nrows + 0.4, 3.8)
+        fig = plt.figure(figsize=(fig_w, fig_h))
+        gs = fig.add_gridspec(
+            nrows, ncols + 1,
+            width_ratios=[1.0] * ncols + [0.055],
+            wspace=0.40, hspace=0.40,
+            left=0.06, right=0.91, top=0.88, bottom=0.12,
+        )
+        axes = [
+            fig.add_subplot(gs[i // ncols, i % ncols])
+            for i in range(n)
+        ]
+        # Colorbar spans all rows in the last column.
+        cax = fig.add_subplot(gs[:, -1])
+
+    last_hm = None
+    for i, c in enumerate(channels):
+        ax = axes[i]
+        gram = _gram(np.asarray(hmm.O[c], dtype=float))
+        last_hm = sns.heatmap(
+            gram, ax=ax, cmap="YlOrRd", vmin=0, vmax=1,
+            annot=True, fmt=".2f", linewidths=0.5,
+            cbar=False,
+        )
+        ax.set_title(f"channel {c}", fontsize=10)
+        ax.set_xlabel("State k")
+        ax.set_ylabel("State k'" if (i % ncols) == 0 else "")
+
+    if title:
+        fig.suptitle(title, fontsize=12, fontweight="bold")
+    elif n == 1:
+        axes[0].set_title(f"Emission overlap — channel {channels[0]}", fontsize=11)
+    else:
+        fig.suptitle("Emission overlap (cosine similarity)", fontsize=12, fontweight="bold")
+
+    if last_hm is not None:
+        fig.colorbar(
+            last_hm.collections[0], cax=cax, label="cosine similarity",
+        )
 
     if save_path:
         fig.savefig(save_path, dpi=150, bbox_inches="tight")
@@ -2086,7 +2161,7 @@ def plot_benchmark_summary(
         offset = (i - n_methods / 2 + 0.5) * width
         bars = ax1.bar(
             x + offset, vals, width,
-            label=name, color=method_color(name, i),
+            label=method_legend(name), color=method_color(name, i),
             alpha=0.85, edgecolor="white",
         )
         for bar, v in zip(bars, vals):
@@ -2114,9 +2189,10 @@ def plot_benchmark_summary(
 
     # --- Time bars ---
     t_methods = list(times.keys())
+    t_labels = [method_legend(m) for m in t_methods]
     t_vals = [times[m] for m in t_methods]
     colors = [method_color(m, i) for i, m in enumerate(t_methods)]
-    bars = ax2.bar(t_methods, t_vals, color=colors, alpha=0.85,
+    bars = ax2.bar(t_labels, t_vals, color=colors, alpha=0.85,
                    edgecolor="white")
     use_log_t = (
         all(v > 0 for v in t_vals)
@@ -2154,7 +2230,10 @@ def plot_benchmark_summary(
             )
     ax2.set_ylabel("Time (s)")
     ax2.set_title("Computation Time")
-    ax2.tick_params(axis="x", labelrotation=25)
+    ax2.tick_params(axis="x", labelrotation=30)
+    for tick in ax2.get_xticklabels():
+        tick.set_ha("right")
+        tick.set_fontsize(8)
     _clean_axes(ax2)
 
     if footnote:

@@ -71,15 +71,20 @@ from hmm_lib.utils.metrics.bounds import (
 from hmm_lib.utils.plot.style import (
     MATLAB_LINES,
     MARKER_CYCLE,
+    LINESTYLE_CYCLE,
     METHOD_COLORS,
     METHOD_MARKERS,
+    METHOD_LINESTYLES,
     method_color,
     method_marker,
+    method_linestyle,
     method_palette,
     method_markers,
+    method_linestyles,
     series_style,
     series_colors,
     series_markers,
+    series_linestyles,
 )
 from hmm_lib.utils.emissions.continuous import (
     bin_continuous,
