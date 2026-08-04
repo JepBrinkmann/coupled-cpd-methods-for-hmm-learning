@@ -267,10 +267,11 @@ Pass `--hard-warm-start` to initialize them from the Coupled fit.
 
 ## JPT vs sample size (`jpt_vs_samples`)
 
-1×2 figure of **normalised** $\|P_{\mathrm{emp}}-P_{\mathrm{true}}\|_F$:
+1×2 figure of **normalised**
+$\|{}^{(m)}\underline{\mathbf{P}}-{}^{\infty}\underline{\mathbf{P}}\|_F$:
 left varies bin count $D$ at $\sigma_n=0$; right fixes $D=30$ and varies
-additive noise.  $P_{\mathrm{true}}$ is always the **clean** law
-($O$ from $\sigma_{\mathrm{sig}}$ only); observations use
+additive noise.  $^{\infty}\underline{\mathbf{P}}$ is always the **clean**
+law ($O$ from $\sigma_{\mathrm{sig}}$ only); observations use
 $\sigma_{\mathrm{eff}}=\sqrt{\sigma_{\mathrm{sig}}^2+\sigma_n^2}$, so noisy
 curves should approach a bias floor rather than track $1/\sqrt{m}$ forever.
 Same clean-vs-noisy protocol as `tests/sweeps/sweep_noise.py`.

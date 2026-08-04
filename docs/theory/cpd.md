@@ -2,8 +2,9 @@
 
 **Every discrete-HMM joint probability tensor is exactly a weighted
 rank-$K$ CPD.** Form 2 writes the factors in terms of $(O,T,\pi)$ with
-weights $\lambda=\pi$. Solvers fit that structure to empirical JPTs and
-map factors back to HMM parameters.
+weights $\lambda=\pi$. Solvers fit that structure to empirical JPTs
+$^{(m)}\underline{\mathbf{P}}^{(n)}$ and map factors back to HMM
+parameters (rebuild $\widehat{\underline{\mathbf{P}}}^{(n)}$).
 
 Code: [`hmm_lib/utils/jpt/hmm_jpt.py`](../../hmm_lib/utils/jpt/hmm_jpt.py),
 [`hmm_lib/utils/cpd/ops.py`](../../hmm_lib/utils/cpd/ops.py).
@@ -20,7 +21,7 @@ coupled CPD thesis
 ## Weighted CP model
 
 ```math
-P
+\underline{\mathbf{P}}
 =
 [\![\lambda;\, A, B, C]\!]
 =
@@ -32,7 +33,7 @@ A_{:k}\otimes B_{:k}\otimes C_{:k},
 entrywise
 
 ```math
-P[a,b,c]
+\underline{\mathbf{P}}_{a,b,c}
 =
 \sum_{k=1}^{K}
 \lambda_k\, A[a,k]\, B[b,k]\, C[c,k].
@@ -69,7 +70,7 @@ Under stationarity $`P(X_t=k)=\pi_k`$. Matching factors to conditionals
 gives exactly
 
 ```math
-P[a,b,c]
+{}^{\infty}\underline{\mathbf{P}}_{a,b,c}
 =
 \sum_{k}
 \pi_k\,
@@ -221,11 +222,11 @@ One may fold $`\pi_k`$ into the first factor:
 \qquad
 \lambda=\mathbf{1},
 \qquad
-P=\sum_k \tilde A_{:k}\otimes B_{:k}\otimes C_{:k},
+\underline{\mathbf{P}}=\sum_k \tilde A_{:k}\otimes B_{:k}\otimes C_{:k},
 ```
 
 i.e. $\tilde A=O\,\mathrm{diag}(\pi)\,T^\top$ (no
-$\mathrm{diag}(T\pi)^{-1}$). Same tensor $P$.
+$\mathrm{diag}(T\pi)^{-1}$). Same tensor $\underline{\mathbf{P}}$.
 
 | Convention | $\lambda$ | First factor | Column of first factor |
 |------------|-----------|--------------|-------------------------|

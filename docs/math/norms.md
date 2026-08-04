@@ -93,12 +93,19 @@ seeds at fixed $(K,D,N,m,\varepsilon,\mathrm{spread})$.
 \begin{aligned}
 \mathrm{total\_mismatch}
 &=
-\sum_n \|\widehat{P}^{(n)} - P_{\mathrm{rec}}^{(n)}\|_F,
+\sum_n
+\|{}^{(m)}\underline{\mathbf{P}}^{(n)}
+ - \widehat{\underline{\mathbf{P}}}^{(n)}\|_F,
 \\
 \mathrm{normalized\_mismatch}
 &=
-\frac{\sum_n \|P_{\mathrm{ref}}^{(n)} - P_{\mathrm{other}}^{(n)}\|_F}
-     {\sum_n \|P_{\mathrm{ref}}^{(n)}\|_F}.
+\frac{
+\sum_n
+\|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}
+ - \underline{\mathbf{P}}_{\mathrm{other}}^{(n)}\|_F
+}{
+\sum_n \|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}\|_F
+}.
 \end{aligned}
 ```
 
@@ -112,12 +119,17 @@ Logged solver curves typically use Form-2 reconstruction
 ## Sampling floor
 
 ```math
-\frac{\|\widehat{P}^{(m)} - P\|_F}{\|P\|_F}
+\frac{
+\|{}^{(m)}\underline{\mathbf{P}} - {}^{\infty}\underline{\mathbf{P}}\|_F
+}{
+\|{}^{\infty}\underline{\mathbf{P}}\|_F
+}
 ```
 
 decreases with $m$ but stays positive. A structured rank-$K$ fit can sit
-**closer to $P$** than $\widehat{P}$ (denoising) while the residual to
-$\widehat{P}$ sits near that floor.
+**closer to $^{\infty}\underline{\mathbf{P}}$** than
+$^{(m)}\underline{\mathbf{P}}$ (denoising) while the residual to
+$^{(m)}\underline{\mathbf{P}}$ sits near that floor.
 
 How to read the two-panel demo plots:
 [JPT — sampling floor](../theory/jpt.md#sampling-floor-and-convergence).

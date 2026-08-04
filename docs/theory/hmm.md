@@ -62,7 +62,7 @@ Two families of methods:
 
 | Family | Input | Criterion |
 |--------|-------|-----------|
-| CPD / BCD | empirical JPTs $\widehat{P}^{(n)}$ | reconstruct third-order moments under HMM structure |
+| CPD / BCD | empirical JPTs $^{(m)}\underline{\mathbf{P}}^{(n)}$ | reconstruct third-order moments under HMM structure |
 | Baum–Welch | raw sequences | maximise $`P(Y_{1:m}^{(1:N)})`$ |
 
 See [solvers overview](../solvers/overview.md).

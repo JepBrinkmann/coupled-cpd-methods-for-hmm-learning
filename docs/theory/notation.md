@@ -32,16 +32,53 @@ does not match this library’s $T$. See [HMM](hmm.md).
 
 ## Joint probability tensors
 
-| Symbol | Shape | Meaning |
-|--------|-------|---------|
-| $P^{(n)}$ | $D\times D\times D$ | Population JPT, channel $n$ |
-| $\widehat{P}^{(n)}$ | $D\times D\times D$ | Empirical JPT from a length-$m$ path |
+JPTs are always written **bold and underlined**. An entry on channel $n$ is
 
 ```math
-P^{(n)}_{abc}
+\underline{\mathbf{P}}_{a,b,c}^{(n)}
 =
-P\bigl(Y_{t-1}^{(n)}=a,\; Y_t^{(n)}=b,\; Y_{t+1}^{(n)}=c\bigr).
+P\!\left(
+Y_{t-1}^{(n)}=a,\;
+Y_t^{(n)}=b,\;
+Y_{t+1}^{(n)}=c
+\right).
 ```
+
+**Left superscript** = provenance (how the tensor was obtained).
+**Right superscript** = channel. **Subscripts** = alphabet indices.
+A bare $\underline{\mathbf{P}}^{(n)}$ (no left superscript) means the
+**empirical** tensor.
+
+| Symbol | Meaning |
+|--------|---------|
+| $^{(m)}\underline{\mathbf{P}}^{(n)}$ | Empirical JPT from a length-$m$ path (count histogram) |
+| $^{\infty}\underline{\mathbf{P}}^{(n)}$ | Population / analytical JPT of the generating HMM ($m\to\infty$ limit) |
+| $\widehat{\underline{\mathbf{P}}}^{(n)}$ | Fitted JPT rebuilt from estimated $(O,T,\pi)$; optional full form $^{(\mathrm{fit})}\widehat{\underline{\mathbf{P}}}^{(n)}$ |
+
+Omit $^{(n)}$ in single-channel prose; omit $_{a,b,c}$ when referring to the
+whole tensor. Channel lists are written
+$^{(m)}\underline{\mathbf{P}}^{(1)},\ldots,^{(m)}\underline{\mathbf{P}}^{(N)}$.
+
+```math
+^{\infty}\underline{\mathbf{P}}^{(n)}
+\;=\;
+[\![\pi;\, A^{(n)}, B^{(n)}, C^{(n)}]\!]
+\quad\text{(Form 2)},
+\qquad
+\widehat{\underline{\mathbf{P}}}^{(n)}
+\;=\;
+[\![\hat\pi;\, \hat A^{(n)}, \hat B^{(n)}, \hat C^{(n)}]\!].
+```
+
+$^{(m)}\underline{\mathbf{P}}$ is **not** constrained to HMM form;
+$^{\infty}\underline{\mathbf{P}}$ and $\widehat{\underline{\mathbf{P}}}$ are
+(by construction). See
+[JPT — manifold denoising](jpt.md#hmm-manifold-sampling-noise-and-denoising).
+
+**Why $^{\infty}$, not $^{T}$ / $\mathrm{true}$.** The population tensor is
+the infinite-sample limit of the ergodic LLN. A left $T$ would collide with
+the transition matrix; a text label $\mathrm{true}$ is heavier and less
+standard.
 
 ---
 
@@ -50,7 +87,7 @@ P\bigl(Y_{t-1}^{(n)}=a,\; Y_t^{(n)}=b,\; Y_{t+1}^{(n)}=c\bigr).
 Weighted CP model of a JPT:
 
 ```math
-P
+\underline{\mathbf{P}}
 =
 [\![\lambda;\, A, B, C]\!]
 =
@@ -99,7 +136,7 @@ See [emission geometry](emission_difficulty.md).
 | $\otimes$ | Outer product of vectors |
 | $\ast$ | Hadamard (elementwise) product |
 | $\psi(\cdot)$ | Column-stochastic projection (typically absolute-value + normalise) |
-| $`P_{(n)}`$ | Mode-$n$ unfolding of a 3-way tensor |
+| $`\underline{\mathbf{P}}_{(n)}`$ | Mode-$n$ unfolding of a 3-way JPT (not the channel index) |
 | $\mathrm{pinv}$ | Moore–Penrose pseudoinverse |
 
 ---

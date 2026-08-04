@@ -22,10 +22,13 @@ Usage pages are practical entry points.
    chain $(T,\pi)$ and per-channel categorical emissions $O^{(n)}$.
    See [HMM](theory/hmm.md).
 
-2. **Moment.** Three consecutive observations on one channel have joint
-   law $P\in\mathbb{R}^{D\times D\times D}$ (a **JPT**). Empirically,
-   count overlapping triples from a length-$m$ sequence to get
-   $\widehat{P}$. See [JPT](theory/jpt.md).
+2. **Moment.** Three consecutive observations on channel $n$ have joint
+   law $^{\infty}\underline{\mathbf{P}}^{(n)}\in\mathbb{R}^{D\times D\times D}$
+   (a **JPT**). Empirically, count overlapping triples from a length-$m$
+   sequence to get $^{(m)}\underline{\mathbf{P}}^{(n)}$. Solvers rebuild
+   $\widehat{\underline{\mathbf{P}}}^{(n)}$ from fitted parameters. Bare
+   $\underline{\mathbf{P}}$ means empirical. See [JPT](theory/jpt.md) and
+   [notation](theory/notation.md#joint-probability-tensors).
 
 3. **Structure.** Under the HMM, $P$ admits an exact **weighted rank-$K$
    CPD** whose factors are functions of $(O,T,\pi)$ (Form 2), with
@@ -54,7 +57,7 @@ Usage pages are practical entry points.
 | [Notation](theory/notation.md) | Symbols and conventions |
 | [HMM](theory/hmm.md) | Multivariate discrete HMM |
 | [Emission geometry](theory/emission_difficulty.md) | Means, $\sigma$, $\kappa$, noise, $\phi$ |
-| [JPT](theory/jpt.md) | Joint tensors, sampling floor |
+| [JPT](theory/jpt.md) | Joint tensors, sampling floor, manifold denoising |
 | [CPD](theory/cpd.md) | Weighted CPD, Form 2, ALS bookkeeping |
 
 ## Math utilities
