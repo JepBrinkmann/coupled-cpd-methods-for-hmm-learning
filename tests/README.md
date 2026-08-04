@@ -175,7 +175,7 @@ python -m tests.analysis.jpt_noise_tensors
 Writes `tests/output/analysis/jpt_noise_tensors.png`.
 
 **Noise recovery** — sharpen empirical JPTs / denoise continuous \(y\)
-before binning, score vs clean \(P_{\mathrm{true}}\)
+before binning, score vs clean $^{\infty}\underline{\mathbf{P}}$
 (`tests/analysis/jpt_noise_recovery.py`):
 
 ```bash

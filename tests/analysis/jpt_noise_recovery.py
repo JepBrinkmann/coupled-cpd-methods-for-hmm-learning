@@ -259,7 +259,7 @@ def _plot_panel(ax, snr_axis, err_dict, *, title: str) -> None:
         y_floor = float(np.nanmean(np.nanmean(raw, axis=1)[~finite]))
 
     for i, name in enumerate(names):
-        color, marker = series_style(i)
+        color, marker, _ls = series_style(i)
         arr = err_dict[name]
         mean = np.nanmean(arr, axis=1)
 
@@ -286,7 +286,8 @@ def _plot_panel(ax, snr_axis, err_dict, *, title: str) -> None:
     ax.set_yscale("log")
     ax.set_xlabel(r"SNR $=\sigma_{\mathrm{sig}}^2/\sigma_n^2$")
     ax.set_ylabel(
-        r"$\|P_{\mathrm{hat}} - P_{\mathrm{true}}\|_F / \|P_{\mathrm{true}}\|_F$"
+        r"$\|\widehat{\underline{\mathbf{P}}} - {}^{\infty}\underline{\mathbf{P}}\|_F"
+        r" / \|{}^{\infty}\underline{\mathbf{P}}\|_F$"
     )
     ax.set_title(title, fontsize=11, fontweight="bold")
     ax.grid(True, which="both", alpha=0.3)
@@ -316,7 +317,7 @@ def plot(
     )
     fig.text(
         0.5, 0.01,
-        r"$P_{\mathrm{true}}$ from clean $\sigma_{\mathrm{sig}}$ only.  "
+        r"${}^{\infty}\underline{\mathbf{P}}$ from clean $\sigma_{\mathrm{sig}}$ only.  "
         r"Dashed line = noiseless raw emp at this $m$ (sampling floor); "
         r"not a per-method noiseless score.",
         ha="center", fontsize=8, style="italic", color="0.3",

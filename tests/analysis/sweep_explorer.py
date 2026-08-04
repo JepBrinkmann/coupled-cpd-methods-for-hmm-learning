@@ -39,7 +39,7 @@ from tests.analysis.sweep_catalog import (
 from tests.common.sweep_common import CP_METHODS, default_output_dir
 
 
-from hmm_lib.utils.plot.style import method_color, method_marker, method_palette
+from hmm_lib.utils.plot.style import method_color, method_linestyle, method_marker, method_palette
 
 
 st.set_page_config(
@@ -130,9 +130,10 @@ def main() -> None:
                 continue
             color = pal.get(m, method_color(m))
             marker = method_marker(m)
+            ls = method_linestyle(m)
             ax.errorbar(
                 x[mask], mean[mask], yerr=std[mask],
-                fmt="-" + marker, ms=5.5, lw=1.6, color=color, label=m,
+                color=color, ls=ls, marker=marker, ms=5.5, lw=1.6, label=m,
                 capsize=2, mec="white", mew=0.7, mfc=color,
             )
         ax.set_xlabel(run.plot.get("xlabel") or run.param_name)
@@ -208,18 +209,16 @@ def main() -> None:
                     td = np.asarray(fit.get("T_delta_history", []), dtype=float)
                     if loss.size:
                         axes[0].semilogy(np.arange(1, loss.size + 1), loss,
-                                         color=method_color(method), lw=1.4,
-                                         marker=method_marker(method), ms=3,
-                                         markevery=max(loss.size // 20, 1))
+                                         color=method_color(method),
+                                         ls=method_linestyle(method), lw=1.4)
                     axes[0].set_title("Loss history")
                     axes[0].set_xlabel("iteration")
                     axes[0].set_ylabel("loss")
                     axes[0].grid(True, alpha=0.3)
                     if td.size:
                         axes[1].semilogy(np.arange(1, td.size + 1), td,
-                                         color=method_color(method), lw=1.4,
-                                         marker=method_marker(method), ms=3,
-                                         markevery=max(td.size // 20, 1))
+                                         color=method_color(method),
+                                         ls=method_linestyle(method), lw=1.4)
                     axes[1].set_title(r"$T$ Δ history  $\|T-T_{\mathrm{prev}}\|_F$")
                     axes[1].set_xlabel("iteration")
                     axes[1].set_ylabel("Δ")

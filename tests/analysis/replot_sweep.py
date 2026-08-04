@@ -21,6 +21,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 from tests.common.sweep_common import (
     configure_matplotlib,
     load_sweep_results,
+    plot_methods_from_summary,
     plot_sweep,
     print_sweep_table,
     DEFAULT_PERM_BRUTE_MAX_K,
@@ -41,18 +42,34 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--title", type=str, default=None)
     p.add_argument("--xlabel", type=str, default=None)
     p.add_argument("--log-x", action="store_true",
-                   help="Force log x-axis (default: use JSON plot.log_x).")
+                   help="Force log x-axis (overrides JSON plot.log_x).")
+    p.add_argument("--linear-x", action="store_true",
+                   help="Force linear x-axis (overrides JSON plot.log_x).")
     p.add_argument("--no-log-y", action="store_true")
     p.add_argument("--table", action="store_true", help="Print mean±std table.")
+    p.add_argument(
+        "--no-restore-bw", action="store_true",
+        help="Do not re-inject methods from companion *_fits/ NPZs "
+             "(legacy flag name; disables full fits restore).",
+    )
+    p.add_argument(
+        "--no-restore-fits", action="store_true",
+        help="Do not re-inject any methods from companion *_fits/ NPZs.",
+    )
     return p.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    values, summary, payload = load_sweep_results(args.results_json)
+    restore = not (args.no_restore_bw or args.no_restore_fits)
+    values, summary, payload = load_sweep_results(
+        args.results_json,
+        restore_bw=restore,
+        restore_fits=restore,
+    )
     plot = dict(payload.get("plot") or {})
-    methods = tuple(payload.get("methods") or summary.keys())
+    methods = plot_methods_from_summary(summary, payload=payload)
 
     if args.table:
         print_sweep_table(
@@ -67,8 +84,17 @@ def main() -> None:
         f"{payload.get('sweep_name', 'sweep')}  "
         f"(from {os.path.basename(args.results_json)})"
     )
-    style = args.style or plot.get("style") or "errorbar"
-    log_x = True if args.log_x else bool(plot.get("log_x", False))
+    # Default to error bars (mean±std), matching the runtime panel — never
+    # fall back to shaded bands unless the user explicitly asks.
+    style = args.style or "errorbar"
+    if args.log_x and args.linear_x:
+        raise SystemExit("Pass at most one of --log-x / --linear-x")
+    if args.log_x:
+        log_x = True
+    elif args.linear_x:
+        log_x = False
+    else:
+        log_x = bool(plot.get("log_x", False))
     log_y = False if args.no_log_y else bool(plot.get("log_y", True))
 
     save_path = args.output or plot.get("save_path")
@@ -98,7 +124,7 @@ def main() -> None:
         annotate_perm_switch=annotate_perm,
         perm_brute_max_K=perm_k,
     )
-    print(f"Wrote {save_path}")
+    print(f"Wrote {save_path}  (log_x={log_x})")
 
 
 if __name__ == "__main__":

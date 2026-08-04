@@ -512,7 +512,7 @@ def _plot_panel(
 
     keys = sorted(results.keys())
     for i, key in enumerate(keys):
-        color, marker = series_style(i)
+        color, marker, _ls = series_style(i)
         arr = results[key]
         mean_err = np.nanmean(arr, axis=0)
         ax.plot(
@@ -554,8 +554,10 @@ def plot(
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
-    rel_ylabel = (r"$\|P_{\mathrm{emp}} - P_{\mathrm{true}}\|_F / "
-                  r"\|P_{\mathrm{true}}\|_F$")
+    rel_ylabel = (
+        r"$\|{}^{(m)}\underline{\mathbf{P}} - {}^{\infty}\underline{\mathbf{P}}\|_F"
+        r" / \|{}^{\infty}\underline{\mathbf{P}}\|_F$"
+    )
 
     _plot_panel(
         axes[0], m_grid, rel_D,
@@ -568,7 +570,7 @@ def plot(
         ylabel=rel_ylabel,
         title=(
             f"Normalised JPT error (D={args.noise_D}, vary SNR; "
-            r"$P_{\mathrm{true}}$ clean)"
+            r"${}^{\infty}\underline{\mathbf{P}}$ clean)"
         ),
         label_fn=lambda s: format_snr_label(float(s), float(args.signal_std)),
     )
@@ -576,7 +578,7 @@ def plot(
         0.02, 0.02,
         r"SNR $=\sigma_{\mathrm{sig}}^2/\sigma_n^2$ "
         r"($\sigma_n=\sigma_{\mathrm{sig}}/\sqrt{\mathrm{SNR}}$); "
-        r"$P_{\mathrm{true}}$ clean $\Rightarrow$ bias floor",
+        r"${}^{\infty}\underline{\mathbf{P}}$ clean $\Rightarrow$ bias floor",
         transform=axes[1].transAxes,
         fontsize=7.5, style="italic", color="0.3",
         va="bottom", ha="left",
