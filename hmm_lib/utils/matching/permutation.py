@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import numpy as np
 from itertools import permutations
-from typing import List, Tuple, Optional, Union
+from typing import List, Tuple, Optional, Union, Sequence
 from scipy.optimize import linear_sum_assignment, quadratic_assignment
 
 
@@ -62,6 +62,35 @@ def _transition_cost(T_ref: np.ndarray, T_cand: np.ndarray, perm: np.ndarray) ->
     Cost is ``||T_ref - T_aligned||_F``.
     """
     return float(np.linalg.norm(T_ref - T_cand[np.ix_(perm, perm)], "fro"))
+
+
+def _transition_fro_scale(T_ref: np.ndarray, T_cand: np.ndarray) -> float:
+    """Adaptive magnitude of two transition matrices (for early-accept tol)."""
+    return 0.5 * (
+        float(np.linalg.norm(T_ref, "fro"))
+        + float(np.linalg.norm(T_cand, "fro"))
+    )
+
+
+def _transition_accept_tol(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    rel_tol: float,
+) -> float:
+    """
+    Adaptive cost threshold for accepting a cheap perm proposal.
+
+    Scales with ``||T_ref||_F`` / ``||T_cand||_F``, so the bar shrinks as
+    the two matrices agree (late ALS/BCD iterations).
+    """
+    return max(float(rel_tol) * _transition_fro_scale(T_ref, T_cand), 1e-15)
+
+
+def _swap_perm(base: np.ndarray, i: int, j: int) -> np.ndarray:
+    """Copy of ``base`` with states ``i`` and ``j`` swapped."""
+    perm = base.copy()
+    perm[i], perm[j] = perm[j], perm[i]
+    return perm
 
 
 def _emission_cost(
@@ -92,6 +121,9 @@ def _joint_emission_cost(
 def find_best_permutation_transition_brute(
     T_ref: np.ndarray,
     T_cand: np.ndarray,
+    *,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
 ) -> np.ndarray:
     """
     Exact search over all ``K!`` joint row/column permutations of ``T``.
@@ -100,15 +132,54 @@ def find_best_permutation_transition_brute(
     ``perm`` is applied to rows and columns simultaneously
     (``T_aligned[i,j] = T_cand[perm[i], perm[j]]``).
 
+    Search order (fast path for iterative cross-channel aligns)::
+
+        1. identity
+        2. all single state-pair flips  (``K(K-1)/2`` transpositions)
+        3. remaining permutations
+
+    When ``early_exit`` is True (default), stop after step 1 or 2 if the
+    best cost so far is ``<= rel_tol * ½(‖T_ref‖_F + ‖T_cand‖_F)``.  That
+    threshold tracks matrix scale / convergence; late outer iterations
+    usually accept identity or a single flip and skip ``K!``.  If the
+    cheap neighbourhood is not good enough, the full enumeration still
+    returns the exact Frobenius minimiser.
+
     Returns
     -------
     perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
     """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
     K = T_ref.shape[0]
-    best_cost = np.inf
-    best_perm = np.arange(K)
-    for perm in permutations(range(K)):
-        perm = np.array(perm)
+    identity = np.arange(K, dtype=int)
+    tol = _transition_accept_tol(T_ref, T_cand, rel_tol)
+
+    best_perm = identity
+    best_cost = _transition_cost(T_ref, T_cand, best_perm)
+    if early_exit and best_cost <= tol:
+        return best_perm
+
+    evaluated = {tuple(identity)}
+    for i in range(K):
+        for j in range(i + 1, K):
+            perm = _swap_perm(identity, i, j)
+            evaluated.add(tuple(perm))
+            cost = _transition_cost(T_ref, T_cand, perm)
+            if cost < best_cost:
+                best_cost = cost
+                best_perm = perm
+                if early_exit and best_cost <= tol:
+                    return best_perm
+
+    if early_exit and best_cost <= tol:
+        return best_perm
+
+    # Full remainder — exact when the cheap neighbourhood was not enough.
+    for perm_t in permutations(range(K)):
+        if perm_t in evaluated:
+            continue
+        perm = np.asarray(perm_t, dtype=int)
         cost = _transition_cost(T_ref, T_cand, perm)
         if cost < best_cost:
             best_cost = cost
@@ -266,6 +337,83 @@ def find_best_permutation_transition_spectral(
     return perm
 
 
+def transition_orbit_distance(
+    T_a: np.ndarray,
+    T_b: np.ndarray,
+    method: str = "brute",
+) -> float:
+    """
+    Distance between two transition matrices up to joint relabelling:
+
+    .. math::
+
+        d(T_a, T_b)
+        =
+        \\min_P
+        \\| T_a - P T_b P^{\\mathsf T} \\|_F
+
+    where ``P`` runs over permutation matrices (same perm on rows and
+    columns).  This is the metric on the **orbit space** of labellings —
+    the only geometry that makes sense for comparing per-channel ``T``
+    probes when emissions differ across channels.
+    """
+    T_a = np.asarray(T_a, dtype=float)
+    T_b = np.asarray(T_b, dtype=float)
+    K = T_a.shape[0]
+    if method == "brute" or (method == "qap" and K <= 6):
+        # Prefer exact search when cheap.
+        perm = find_best_permutation_transition_brute(T_a, T_b)
+    elif method == "qap":
+        perm = find_best_permutation_transition_qap(T_a, T_b)
+    elif method == "spectral":
+        perm = find_best_permutation_transition_spectral(T_a, T_b)
+    elif method == "hungarian":
+        Pi = find_best_permutation_hungarian(T_a, T_b)
+        perm = np.argmax(Pi, axis=1)
+    else:
+        raise ValueError(
+            f"method must be one of {TRANSITION_PERM_METHODS}, got {method!r}"
+        )
+    return _transition_cost(T_a, T_b, perm)
+
+
+def pick_medoid_transition_index(
+    Ts: Sequence[np.ndarray],
+    method: str = "brute",
+) -> int:
+    """
+    Medoid index among transition matrices in orbit distance.
+
+    .. math::
+
+        r^\\star
+        =
+        \\arg\\min_r
+        \\sum_{n \\neq r}
+        d(T^{(r)}, T^{(n)})
+
+    where ``d`` is :func:`transition_orbit_distance`.  Choosing the medoid
+    as the alignment reference avoids a single bad channel 0 poisoning
+    every other channel's labelling.
+    """
+    Ts = list(Ts)
+    N = len(Ts)
+    if N <= 1:
+        return 0
+    best_r = 0
+    best_sum = np.inf
+    for r in range(N):
+        total = 0.0
+        for n in range(N):
+            if n == r:
+                continue
+            total += transition_orbit_distance(Ts[r], Ts[n], method=method)
+        if total < best_sum:
+            best_sum = total
+            best_r = r
+    return int(best_r)
+
+
 def transition_alignment_Pi(
     T_ref: np.ndarray,
     T_cand: np.ndarray,
@@ -346,26 +494,34 @@ def align_channels_by_transition(
     Ts: list,
     factor_groups: list,
     method: str = "brute",
-    reference_channel: Optional[int] = None,
+    reference_channel: Optional[Union[int, str]] = None,
     channel_weights: Optional[list] = None,
 ) -> Tuple[list, list]:
     """
     Align each channel to a reference via **transition-matrix** matching.
 
-    Matching is always on ``T`` (never ``pi``).  Each channel may get its
+    Matching is always on ``T`` (never emissions).  Each channel may get its
     own ``perm``, applied jointly to that channel's ``T`` rows and columns
-    (``P T P^T``).  Factor matrices (emissions) are column-permuted to
-    match.
+    (``P T P^T``).  Factor matrices are column-permuted to match.
 
     ``method`` ∈ ``TRANSITION_PERM_METHODS``:
     ``brute``, ``hungarian``, ``qap``, ``spectral``.
+
+    ``reference_channel`` may be an integer index, ``None`` (same as ``0``),
+    or ``\"medoid\"`` to pick the orbit-distance medoid among ``Ts``
+    (robust when channel 0 is an outlier).
 
     If ``channel_weights`` is supplied (one length-K vector per channel, e.g.
     ALS ``λ``), entries are permuted in place with the same ``Pi``.
     """
     N = len(Ts)
-    if reference_channel is None:
+    if reference_channel is None or reference_channel == "first":
         reference_channel = 0
+    elif reference_channel == "medoid":
+        reference_channel = pick_medoid_transition_index(Ts, method=method)
+    else:
+        reference_channel = int(reference_channel)
+
     T_ref = Ts[reference_channel]
     Ts_aligned = list(Ts)
     factors_aligned = list(factor_groups)

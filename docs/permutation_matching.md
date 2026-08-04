@@ -59,6 +59,14 @@ tens of milliseconds at $K=7$, tenths of a second at $K=8$. With many
 alignments per fit (coupled / BCD outer loops), brute becomes
 impractical for $K>6$.
 
+**Fast path (default):** evaluate identity, then all single state-pair
+flips ($K(K-1)/2$), then the remaining $K!$ only if needed.  Early-exit
+when the best cheap cost is below an adaptive tolerance
+$\texttt{rel\_tol}\cdot\tfrac12(\|T_{\mathrm{ref}}\|_F+\|T_{\mathrm{cand}}\|_F)$
+(default `rel_tol=1e-3`).  Late ALS/BCD iterations usually stop at
+identity or one flip; if not, enumeration still returns the exact
+Frobenius minimiser.
+
 ### hungarian
 
 Fast separable LAP proxy for a quadratic assignment problem. On the
