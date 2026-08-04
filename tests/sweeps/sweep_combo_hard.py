@@ -7,7 +7,8 @@ Axes (compact):
   - K ∈ {4, 6, 8}
 
 Promising combos only — written-off fits excluded
-(bcd*, delay, form2_mm, cyclic, extrap).
+(bcd* except 3b, delay except 2b, form2_mm, cyclic).
+Extrap (fit 6) is included: mild ≈ ALS, fast, may win off-mild.
 
 Usage::
 
@@ -28,6 +29,7 @@ import numpy as np
 
 runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 
+from hmm_lib.solvers.coupled.naming import combo_id, combo_legend
 from hmm_lib.solvers.coupled.registry import make_solver
 from hmm_lib.utils.matching.permutation import align_fit_result
 from hmm_lib.utils.metrics import hmm_error
@@ -45,18 +47,28 @@ from tests.common.sweep_common import (
 )
 from tests.sweeps.sweep_noise import make_noise_problem
 
+# Promising from mild panel + liberty for harder regimes (see
+# docs/solvers/promising_sweep_plan.md). joint* dropped (poor mild error).
 PROMISING_COMBOS: List[Tuple[str, str]] = [
-    ("cpd_als", "soft_probe"),
-    ("cpd_als", "stacked_nnls"),
-    ("cpd_als", "stacked_pinv"),
-    ("cpd_als", "stacked_mirror"),
-    ("cpd_als", "manifold_pg"),
-    ("cpd_als", "combined_form2"),
-    ("hybrid", "soft_probe"),
-    ("hybrid", "stacked_nnls"),
-    ("hybrid", "stacked_pinv"),
-    ("hybrid", "stacked_mirror"),
-    ("joint", "stacked_nnls"),
+    ("cpd_als", "soft_probe"),       # 1a
+    ("cpd_als", "stacked_nnls"),     # 1b
+    ("cpd_als", "stacked_pinv"),     # 1c
+    ("cpd_als", "stacked_mirror"),   # 1d
+    ("cpd_als", "manifold_pg"),      # 1e
+    ("cpd_als", "combined_form2"),   # 1f
+    ("hybrid", "soft_probe"),        # 4a
+    ("hybrid", "stacked_nnls"),      # 4b
+    ("hybrid", "stacked_pinv"),      # 4c
+    ("hybrid", "stacked_mirror"),    # 4d
+    ("hybrid", "combined_form2"),    # 4f
+    ("cpd_als_delay", "stacked_nnls"),  # 2b — may help hard O
+    ("bcd", "stacked_nnls"),         # 3b — best bcd coupling on mild
+    ("cpd_als_extrap", "soft_probe"),      # 6a
+    ("cpd_als_extrap", "stacked_nnls"),    # 6b
+    ("cpd_als_extrap", "stacked_pinv"),    # 6c
+    ("cpd_als_extrap", "stacked_mirror"),  # 6d
+    ("cpd_als_extrap", "manifold_pg"),     # 6e
+    ("cpd_als_extrap", "combined_form2"),  # 6f
 ]
 
 
@@ -87,6 +99,8 @@ def run_combo(fit, coupling, hmm, jpts, *, K, max_iter, tol, seed) -> Tuple[floa
     )
     if fit == "joint":
         kw["lambda_A"] = 0.05
+    if fit == "cpd_als_extrap":
+        kw["momentum_beta"] = 0.1
     solver = make_solver(fit, coupling, **kw)
     t0 = time.perf_counter()
     res = solver.fit(jpts)
@@ -105,7 +119,8 @@ def main() -> int:
     results: Dict = {
         "schema_version": 1,
         "sweep_name": "combo_hard",
-        "combos": [f"{f}+{c}" for f, c in PROMISING_COMBOS],
+        "combos": [combo_id(f, c) for f, c in PROMISING_COMBOS],
+        "combo_legends": [combo_legend(f, c) for f, c in PROMISING_COMBOS],
         "axes": {},
         "meta": dict(m=args.m, max_iter=args.max_iter, runs=args.runs),
     }
@@ -132,14 +147,14 @@ def main() -> int:
         print(f"\n=== axis {axis_name} ===", flush=True)
         axis_out: Dict = {
             "values": values,
-            "errors": {f"{f}+{c}": [] for f, c in PROMISING_COMBOS},
-            "times": {f"{f}+{c}": [] for f, c in PROMISING_COMBOS},
+            "errors": {combo_id(f, c): [] for f, c in PROMISING_COMBOS},
+            "times": {combo_id(f, c): [] for f, c in PROMISING_COMBOS},
         }
 
         for v in values:
             print(f"\n  {axis_name}={v}", flush=True)
             for f, c in PROMISING_COMBOS:
-                name = f"{f}+{c}"
+                name = combo_id(f, c)
                 axis_out["errors"][name].append([])
                 axis_out["times"][name].append([])
 
@@ -173,7 +188,8 @@ def main() -> int:
                     )
 
                 for f, c in PROMISING_COMBOS:
-                    name = f"{f}+{c}"
+                    name = combo_id(f, c)
+                    legend = combo_legend(f, c)
                     try:
                         err, elapsed = run_combo(
                             f, c, hmm, jpts,
@@ -182,12 +198,16 @@ def main() -> int:
                         axis_out["errors"][name][-1].append(err)
                         axis_out["times"][name][-1].append(elapsed)
                         print(
-                            f"    {name:32s} seed={seed}  C={err:.4f}  "
+                            f"    {legend:28s} seed={seed}  C={err:.4f}  "
                             f"t={elapsed:.2f}s",
                             flush=True,
                         )
                     except Exception as e:
-                        print(f"    FAIL {name} seed={seed}: {type(e).__name__}: {e}", flush=True)
+                        print(
+                            f"    FAIL {legend} seed={seed}: "
+                            f"{type(e).__name__}: {e}",
+                            flush=True,
+                        )
 
             results["axes"][axis_name] = axis_out
             out_path.parent.mkdir(parents=True, exist_ok=True)

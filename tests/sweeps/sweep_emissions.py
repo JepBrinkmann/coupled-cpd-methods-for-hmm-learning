@@ -35,6 +35,7 @@ from tests.common.sweep_common import (
     configure_matplotlib, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
     add_bw_cli_args, bw_kwargs_from_args,
+    add_jpt_cache_cli_args, jpt_cache_kwargs_from_args,
     add_results_cli_args,
     load_sweep_results,
     resolve_results_json,
@@ -73,6 +74,7 @@ def parse_args() -> argparse.Namespace:
                    help="Disable the tqdm progress bar.")
     p.add_argument("--output-dir", type=str, default=None)
     add_bw_cli_args(p)
+    add_jpt_cache_cli_args(p)
     add_results_cli_args(p)
     return p.parse_args()
 
@@ -121,7 +123,7 @@ def main() -> None:
         title=(f"HMM reconstruction error vs D  "
                f"(K={args.K}, N={args.N}, m={args.m}, runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_emissions.png"),
-        log_x=False, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )
 
@@ -136,6 +138,7 @@ def main() -> None:
         resume=args.resume,
         plot=plot_cfg,
         **bw_kwargs_from_args(args),
+        **jpt_cache_kwargs_from_args(args),
     )
     print()
     print_sweep_table("D", values, summary)

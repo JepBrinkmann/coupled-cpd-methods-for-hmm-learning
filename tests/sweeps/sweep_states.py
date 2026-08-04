@@ -127,7 +127,7 @@ def main() -> None:
         title=(f"HMM reconstruction error vs K  "
                f"(D={args.D}, N={args.N}, m={args.m}, runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_states.png"),
-        log_x=False, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
         annotate_perm_switch=True,
         perm_brute_max_K=DEFAULT_PERM_BRUTE_MAX_K,

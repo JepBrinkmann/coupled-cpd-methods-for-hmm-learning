@@ -73,7 +73,7 @@ from tests.common.sweep_common import (
     fits_dir_for_results_json,
     load_sweep_results,
     plot_sweep,
-    print_sweep_table,
+        print_sweep_table,
     quiet_nested_tqdm,
     resolve_results_json,
     resolve_sweep_values,
@@ -214,7 +214,7 @@ def run_noise_sweep(
     methods = with_optional_bw(active_cp_methods(), include_bw)
     values = [float(v) for v in var_ratios]
     bw_runs_eff = n_trials if bw_runs is None else max(0, min(int(bw_runs), n_trials))
-    raw, raw_time, n_skipped, problem_seeds = try_resume_raw(
+    raw, raw_time, n_skipped, problem_seeds, methods = try_resume_raw(
         results_path, sweep_values=values, methods=methods, resume=resume,
         expected_meta={
             "K": K, "D": D, "N": N, "m": m,
@@ -406,7 +406,7 @@ def main() -> None:
             f"runs={args.n_trials})"
         ),
         save_path=png_path,
-        log_x=False,
+        log_x=(args.scale == "log"),
         log_y=True,
         style=args.plot_style,
     )
@@ -420,7 +420,7 @@ def main() -> None:
                 xlabel=plot_cfg["xlabel"],
                 title=plot_cfg["title"],
                 save_path=args.output_dir and png_path or plot_cfg["save_path"],
-                log_x=plot_cfg["log_x"],
+                log_x=bool(plot.get("log_x", False)),
                 log_y=plot_cfg["log_y"],
                 style=args.plot_style,
             )
@@ -477,7 +477,7 @@ def main() -> None:
             xlabel=plot_cfg["xlabel"],
             title=plot_cfg["title"],
             save_path=png_path,
-            log_x=False, log_y=True,
+            log_x=(args.scale == "log"), log_y=True,
             style=args.plot_style,
         )
 

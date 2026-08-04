@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     g.add_argument("--num-points", type=int, default=7,
                    help="Number of points to put on the x axis when using a "
                         "range (default 7).")
-    g.add_argument("--scale", choices=["linear", "log"], default="linear",
+    g.add_argument("--scale", choices=["linear", "log"], default="log",
                    help="Spacing of the range (default linear for N).")
     p.add_argument("--n-trials", "--runs", dest="n_trials",
                    type=int, default=SWEEP_DEFAULT_RUNS,
@@ -122,7 +122,7 @@ def main() -> None:
         title=(f"HMM reconstruction error vs N  "
                f"(K={args.K}, D={args.D}, m={args.m}, runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_channels.png"),
-        log_x=False, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )
 

@@ -111,7 +111,7 @@ def main() -> None:
         title=(f"PINV_BCD variants vs Coupled  "
                f"(m={args.m}, λ_T={args.lambda_T}, runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_hard_variants.png"),
-        log_x=False, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )
 

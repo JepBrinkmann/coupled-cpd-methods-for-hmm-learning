@@ -118,7 +118,7 @@ def main() -> None:
         title=(f"Uncoupled / Coupled / Structured / PINV_BCD λ_T vs spread  "
                f"(m={args.m}, runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_spread_lambda.png"),
-        log_x=False, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )
 

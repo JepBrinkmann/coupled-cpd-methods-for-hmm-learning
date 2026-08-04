@@ -133,7 +133,7 @@ def main() -> None:
                f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
                f"runs={args.n_trials})"),
         save_path=os.path.join(out_dir, "sweep_epsilon.png"),
-        log_x=True, log_y=True,
+        log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )
 
