@@ -19,7 +19,7 @@ from tests.common.sweep_common import (
     CP_METHODS,
     build_summary_from_mean_std,
     configure_matplotlib,
-    default_output_dir,
+    default_plot_dir,
     plot_sweep,
 )
 
@@ -68,7 +68,7 @@ MEAN_STD = {
 
 def main() -> None:
     configure_matplotlib()
-    out_dir = default_output_dir("sweeps")
+    out_dir = default_plot_dir("sweeps")
     means_stds = {
         m: (np.array(MEAN_STD[m][0]), np.array(MEAN_STD[m][1]))
         for m in CP_METHODS
@@ -80,7 +80,7 @@ def main() -> None:
         summary,
         xlabel="Number of HMM samples  m",
         title="HMM reconstruction error vs m  (from sweep table, 20 runs)",
-        save_path=os.path.join(out_dir, "sweep_samples_errorbar_table.png"),
+        save_path=os.path.join(out_dir, "sweep_samples_errorbar_table.pdf"),
         log_x=True,
         log_y=True,
         style="errorbar",

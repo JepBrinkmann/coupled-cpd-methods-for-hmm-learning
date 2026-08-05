@@ -1,0 +1,112 @@
+Mild regime combo benchmark: K=4, D=30, N=5, m=1000000, ε=0.1, spread=2.0, max_iter=1000, runs=5, align_reference=prev_T
+11 combos × 5 runs = 55 fits
+
+Generating problem seed=0 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=1 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=2 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=3 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=4 (m=1000000) ...
+  ready in 0.0s
+Merged 88 prior combo cells from /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.json
+
+=== hybrid+soft_probe ===
+  seed=0: C_total=1.5955  time=10.53s
+  seed=1: C_total=1.5878  time=2.92s
+  seed=2: C_total=1.5863  time=2.33s
+  seed=3: C_total=1.5651  time=2.87s
+  seed=4: C_total=1.5834  time=4.93s
+
+=== hybrid+stacked_nnls ===
+  seed=0: C_total=1.8158  time=0.06s
+  seed=1: C_total=2.0577  time=0.16s
+  seed=2: C_total=2.0737  time=0.06s
+  seed=3: C_total=2.0735  time=0.11s
+  seed=4: C_total=2.1283  time=0.07s
+
+=== hybrid+stacked_pinv ===
+  seed=0: C_total=1.5955  time=0.43s
+  seed=1: C_total=1.5878  time=0.18s
+  seed=2: C_total=1.5863  time=0.14s
+  seed=3: C_total=1.5651  time=0.51s
+  seed=4: C_total=1.5834  time=0.54s
+
+=== hybrid+stacked_mirror ===
+  seed=0: C_total=1.5955  time=0.86s
+  seed=1: C_total=1.5878  time=0.57s
+  seed=2: C_total=1.5863  time=0.65s
+  seed=3: C_total=1.5651  time=1.34s
+  seed=4: C_total=1.5834  time=0.60s
+
+=== hybrid+manifold_pg ===
+  seed=0: C_total=1.5742  time=14.16s
+  seed=1: C_total=1.6192  time=0.89s
+  seed=2: C_total=1.6915  time=0.09s
+  seed=3: C_total=1.6155  time=3.08s
+  seed=4: C_total=1.5627  time=1.41s
+
+=== hybrid+combined_form2 ===
+  seed=0: C_total=2.1342  time=19.41s
+  seed=1: C_total=2.1676  time=1.59s
+  seed=2: C_total=2.1790  time=0.06s
+  seed=3: C_total=2.1773  time=16.94s
+  seed=4: C_total=2.1429  time=17.79s
+
+=== hybrid+probe_consensus ===
+  seed=0: C_total=1.5955  time=8.20s
+  seed=1: C_total=1.5878  time=3.97s
+  seed=2: C_total=1.5863  time=2.62s
+  seed=3: C_total=1.5651  time=2.84s
+  seed=4: C_total=1.5834  time=3.14s
+
+=== hybrid+perm_joint ===
+  seed=0: C_total=2.1586  time=0.10s
+  seed=1: C_total=2.0577  time=0.14s
+  seed=2: C_total=2.0737  time=0.08s
+  seed=3: C_total=2.0961  time=0.13s
+  seed=4: C_total=2.1283  time=0.09s
+
+=== hybrid+soft_perm ===
+  seed=0: C_total=2.1448  time=0.71s
+  seed=1: C_total=2.0450  time=0.78s
+  seed=2: C_total=2.0605  time=0.65s
+  seed=3: C_total=2.0596  time=0.73s
+  seed=4: C_total=2.1145  time=0.68s
+
+=== hybrid+struct_T ===
+  seed=0: C_total=2.0879  time=0.14s
+  seed=1: C_total=1.9885  time=0.12s
+  seed=2: C_total=2.0031  time=0.07s
+  seed=3: C_total=2.0010  time=0.16s
+  seed=4: C_total=2.0566  time=0.33s
+
+=== hybrid+em_bridge ===
+  seed=0: C_total=1.5724  time=6.51s
+  seed=1: C_total=1.7117  time=0.45s
+  seed=2: C_total=1.7062  time=0.52s
+  seed=3: C_total=1.5913  time=14.26s
+  seed=4: C_total=1.5837  time=5.83s
+
+========================================================================================
+combo                                     C_total mean±std        time mean±std (s)       n
+----------------------------------------------------------------------------------------
+hybrid+probe_consensus                      1.5836 ±  0.0101         4.15 ±   2.07      5
+hybrid+soft_probe                           1.5836 ±  0.0101         4.72 ±   3.04      5
+hybrid+stacked_pinv                         1.5836 ±  0.0101         0.36 ±   0.17      5
+hybrid+stacked_mirror                       1.5836 ±  0.0101         0.80 ±   0.29      5
+hybrid+manifold_pg                          1.6126 ±  0.0453         3.93 ±   5.21      5
+hybrid+em_bridge                            1.6331 ±  0.0623         5.51 ±   5.06      5
+hybrid+struct_T                             2.0274 ±  0.0382         0.16 ±   0.09      5
+hybrid+stacked_nnls                         2.0298 ±  0.1097         0.09 ±   0.04      5
+hybrid+soft_perm                            2.0849 ±  0.0382         0.71 ±   0.04      5
+hybrid+perm_joint                           2.1029 ±  0.0366         0.11 ±   0.02      5
+hybrid+combined_form2                       2.1602 ±  0.0183        11.16 ±   8.49      5
+----------------------------------------------------------------------------------------
+Best C_total: hybrid+probe_consensus  (1.5836)
+Fastest:      hybrid+stacked_nnls  (0.09s)
+
+Wrote /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.txt
+Wrote /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.json

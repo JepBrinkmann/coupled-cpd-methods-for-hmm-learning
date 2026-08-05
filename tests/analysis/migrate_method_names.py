@@ -29,7 +29,7 @@ from hmm_lib.solvers.coupled.naming import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-SWEEPS = ROOT / "tests" / "output" / "sweeps"
+SWEEPS = ROOT / "tests" / "output" / "data" / "sweeps"
 
 
 def _migrate_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -172,7 +172,7 @@ def main() -> int:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument(
         "--root", type=str, default=str(SWEEPS),
-        help="Sweeps output directory (default: tests/output/sweeps).",
+        help="Sweeps data directory (default: tests/output/data/sweeps).",
     )
     args = p.parse_args()
     root = Path(args.root)

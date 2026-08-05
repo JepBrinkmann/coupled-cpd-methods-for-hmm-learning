@@ -7,7 +7,7 @@ These helpers:
  - generate a random multivariate HMM with controllable epsilon and
    emission_spread,
  - sample observations and build empirical JPTs,
- - fit all CP-based solvers (Uncoupled, 1a, 1b, 3c, 4b — taxonomy IDs)
+ - fit all CP-based solvers (promising panel via ``THESIS_CP_METHODS``)
  - optionally fit Baum–Welch multistream (``--include-bw``); off by default
    because it is much slower than the CPD methods.
 """
@@ -45,13 +45,16 @@ from hmm_lib.utils.plot.style import (
     METHOD_COLORS,
     METHOD_MARKERS,
     METHOD_LINESTYLES,
+    JPT_METHOD,
     method_color,
     method_marker,
     method_linestyle,
+    method_marker_props,
     method_palette,
+    pale_color,
 )
 from hmm_lib.solvers.coupled.naming import (
-    CP_METHOD_IDS,
+    HARD_VARIANT_IDS,
     PROMISING_CP_METHOD_IDS,
     canonicalize_method,
     canonicalize_methods,
@@ -73,12 +76,11 @@ SWEEP_DEFAULT_TOL = 1e-15
 SWEEP_DEFAULT_RUNS = 10
 SWEEP_DEFAULT_NUM_POINTS = 20
 
-# Method names in a fixed display order (standard CP comparison).
-# Taxonomy IDs: 1a=als/soft, 1b=als/nnls, 4c=struct/pinv, 6c=extrap/pinv.
-CP_METHODS: Tuple[str, ...] = CP_METHOD_IDS
+# Default sweep panel when ``THESIS_CP_METHODS`` unset (combo stability 2026-08-05).
+CP_METHODS: Tuple[str, ...] = PROMISING_CP_METHOD_IDS
 
 # Strong mild/sweep performers. Override via env
-# THESIS_CP_METHODS=Uncoupled,1a,1b,4c,6c  (legacy names also accepted)
+# THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h
 # BW_multistream is never dropped from plots/checkpoints when data exists.
 # Note: ``active_cp_methods`` always injects ``1a`` (legacy Coupled baseline).
 PROMISING_CP_METHODS: Tuple[str, ...] = PROMISING_CP_METHOD_IDS
@@ -88,7 +90,7 @@ def active_cp_methods() -> Tuple[str, ...]:
     """CP method panel for sweeps (env ``THESIS_CP_METHODS`` or default).
 
     Legacy Coupled CPD (``1a``) is **always** included: it is the baseline
-    for all coupled CPD variants, even when the panel also has ``1b`` / ``6c``
+    for all coupled CPD variants, even when the panel also has ``1b`` / ``3c``
     etc.
     """
     import os
@@ -114,15 +116,9 @@ BW_METHOD = "BW_multistream"
 # Cross-channel T-alignment: brute K! for small K; QAP beyond this (time).
 DEFAULT_PERM_BRUTE_MAX_K = 6
 
-# BCD solver variants (no warm-start; fair cold-start comparison).
-HARD_VARIANT_METHODS: Tuple[str, ...] = (
-    "1a",
-    "3c",
-    "3c_lambda",
-    "3b",
-    "3d",
-    "4b",
-)
+# Experimental BCD / struct variants (no warm-start; fair cold-start).
+# Not on the promising axis panel — keys must not collide with taxonomy 3*.
+HARD_VARIANT_METHODS: Tuple[str, ...] = HARD_VARIANT_IDS
 
 # Default λ_T grid for spread × lambda sweeps (PINV_BCD Tikhonov strength).
 DEFAULT_LAMBDA_T_VALUES: Tuple[float, ...] = (
@@ -165,9 +161,13 @@ def ordered_sweep_methods(methods: Iterable[str]) -> Tuple[str, ...]:
     """
     methods = canonicalize_methods(methods)
     preferred = CP_METHODS + (
-        "1b", "4b", "4c", "4d", "4g", "6a", "6b", "6c", "6g",
-        "3b", "3d", "3c", "3c_lambda",
-    ) + (BW_METHOD,)
+        "1b", "2b", "2c", "2d", "2g", "2h",
+        "3a", "3b", "3c", "3g", "3h",
+        # v1 aliases (canonicalize before ordering, but keep for raw keys)
+        "4b", "4c", "4d", "4g", "6a", "6b", "6c", "6g",
+        "bcd+stacked_nnls", "bcd+stacked_pinv", "bcd+stacked_mirror",
+        "bcd+stacked_pinv_lambda",
+    ) + (BW_METHOD, JPT_METHOD)
     seen: set[str] = set()
     out: List[str] = []
     for m in preferred:
@@ -219,6 +219,23 @@ def plot_methods_from_summary(
     return tuple(m for m in keys if m in summary)
 
 
+def _error_plot_methods(methods: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Methods shown on error panels (exclude synthetic JPT series)."""
+    return tuple(m for m in methods if m != JPT_METHOD)
+
+
+def _time_plot_methods(
+    methods: Tuple[str, ...],
+    summary: Mapping[str, Any],
+) -> Tuple[str, ...]:
+    """Methods shown on runtime panels (append JPT when present)."""
+    out = list(_error_plot_methods(methods))
+    if JPT_METHOD in summary and "time_mean" in summary.get(JPT_METHOD, {}):
+        if JPT_METHOD not in out:
+            out.append(JPT_METHOD)
+    return tuple(out)
+
+
 def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
     """Optional Baum–Welch multistream baseline flags for sweep scripts."""
     g = parser.add_argument_group("Baum–Welch (optional baseline)")
@@ -240,6 +257,11 @@ def add_bw_cli_args(parser: argparse.ArgumentParser) -> None:
         help="Number of trials that also fit BW_multistream (default: all "
              "--runs). Use a smaller value (e.g. 2) when BW is too slow.",
     )
+    g.add_argument(
+        "--bw-max-trial-sec", type=float, default=None,
+        help="Skip BW for m >= this threshold once any BW trial exceeds this "
+             "wall time (default 300; 0 = no adaptive skip).",
+    )
 
 
 def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
@@ -249,12 +271,104 @@ def bw_kwargs_from_args(args: argparse.Namespace) -> Dict:
         env = os.environ.get("INCLUDE_BW", "").strip()
         if env in {"1", "true", "True", "yes", "YES"}:
             include_bw = True
+    bw_runs = getattr(args, "bw_runs", None)
+    if bw_runs is None and os.environ.get("BW_RUNS", "").strip():
+        bw_runs = int(os.environ["BW_RUNS"])
+    bw_max_trial_sec = getattr(args, "bw_max_trial_sec", None)
+    if bw_max_trial_sec is None and os.environ.get("BW_MAX_TRIAL_SEC", "").strip():
+        bw_max_trial_sec = float(os.environ["BW_MAX_TRIAL_SEC"])
+    if bw_max_trial_sec is None:
+        bw_max_trial_sec = 300.0
     return dict(
         include_bw=include_bw,
         bw_max_iter=int(getattr(args, "bw_max_iter", 100)),
         bw_max_samples=getattr(args, "bw_max_samples", None),
-        bw_runs=getattr(args, "bw_runs", None),
+        bw_runs=bw_runs,
+        bw_max_trial_sec=bw_max_trial_sec,
     )
+
+
+class BwTrialPolicy:
+    """
+    Cap BW trial count and adaptively skip BW when runs exceed a wall budget.
+
+    Once any BW fit exceeds ``max_trial_sec``, BW is skipped for all later
+    grid points with ``m >= skip_m_ge`` (larger samples stay skipped on resume).
+    """
+
+    def __init__(
+        self,
+        include_bw: bool,
+        bw_runs: int,
+        max_trial_sec: Optional[float] = 300.0,
+        skip_m_ge: Optional[int] = None,
+    ) -> None:
+        self.include_bw = bool(include_bw)
+        self.bw_runs = int(bw_runs)
+        if max_trial_sec is not None and float(max_trial_sec) <= 0:
+            max_trial_sec = None
+        self.max_trial_sec = (
+            None if max_trial_sec is None else float(max_trial_sec)
+        )
+        self.skip_m_ge = None if skip_m_ge is None else int(skip_m_ge)
+
+    @classmethod
+    def from_meta(
+        cls,
+        include_bw: bool,
+        bw_runs: int,
+        meta: Optional[Mapping[str, Any]],
+        max_trial_sec: Optional[float] = None,
+    ) -> "BwTrialPolicy":
+        m = meta or {}
+        msec = max_trial_sec if max_trial_sec is not None else m.get(
+            "bw_max_trial_sec", 300.0,
+        )
+        skip = m.get("bw_skip_m_ge")
+        return cls(include_bw, bw_runs, msec, skip)
+
+    def should_run(self, trial_idx: int, effective_m: int) -> bool:
+        if not self.include_bw or trial_idx >= self.bw_runs:
+            return False
+        if self.skip_m_ge is not None and int(effective_m) >= self.skip_m_ge:
+            return False
+        return True
+
+    def record_bw(self, elapsed_s: float, effective_m: int) -> None:
+        if self.max_trial_sec is None:
+            return
+        if float(elapsed_s) > self.max_trial_sec:
+            m = int(effective_m)
+            if self.skip_m_ge is None or m < self.skip_m_ge:
+                self.skip_m_ge = m
+                print(
+                    f"  [BW] {elapsed_s:.0f}s > {self.max_trial_sec:.0f}s limit "
+                    f"— skipping BW for m >= {self.skip_m_ge}",
+                )
+
+    def meta_updates(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
+        if self.max_trial_sec is not None:
+            out["bw_max_trial_sec"] = self.max_trial_sec
+        if self.skip_m_ge is not None:
+            out["bw_skip_m_ge"] = self.skip_m_ge
+        return out
+
+
+def add_companion_scaling_cli(parser: argparse.ArgumentParser) -> None:
+    """Optional companion-parameter scaling for confounded axis sweeps."""
+    g = parser.add_argument_group("Companion scaling")
+    g.add_argument(
+        "--companion-scaling",
+        choices=("none", "scaled"),
+        default="none",
+        help="none = isolated axis only; scaled = adjust D/m (etc.) with the "
+             "swept value (see tests/common/sweep_scaling.py).",
+    )
+
+
+def companion_scaling_kwargs_from_args(args: argparse.Namespace) -> Dict:
+    return {"companion_scaling": str(getattr(args, "companion_scaling", "none"))}
 
 
 def add_jpt_cache_cli_args(parser: argparse.ArgumentParser) -> None:
@@ -276,7 +390,7 @@ def add_jpt_cache_cli_args(parser: argparse.ArgumentParser) -> None:
         "--jpt-cache-dir",
         type=str,
         default=None,
-        help="Override cache root (default: tests/output/jpt_cache).",
+        help="Override cache root (default: tests/output/data/jpt_cache).",
     )
 
 
@@ -307,20 +421,20 @@ def format_lambda_T(lam: float) -> str:
 
 
 def pinv_bcd_lambda_method_name(lam: float) -> str:
-    """Display/data name for 3c (bcd/pinv) at a fixed λ_T."""
-    return f"3c λ={format_lambda_T(lam)}"
+    """Display/data name for experimental bcd/pinv at a fixed λ_T."""
+    return f"bcd+stacked_pinv λ={format_lambda_T(lam)}"
 
 
 def structured_bcd_lambda_method_name(lam: float) -> str:
-    """Display/data name for 4b (struct/nnls) at a fixed λ_T."""
-    return f"4b λ={format_lambda_T(lam)}"
+    """Display/data name for 2b (struct/nnls) at a fixed λ_T."""
+    return f"2b λ={format_lambda_T(lam)}"
 
 
 def spread_lambda_methods(
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
 ) -> Tuple[str, ...]:
-    """Uncoupled, 1a, 4b, plus 3c per λ_T."""
-    return ("Uncoupled", "1a", "4b") + tuple(
+    """Uncoupled, 1a, 2b, plus bcd/pinv per λ_T."""
+    return ("Uncoupled", "1a", "2b") + tuple(
         pinv_bcd_lambda_method_name(lam) for lam in lambda_values
     )
 
@@ -341,8 +455,9 @@ def build_spread_lambda_palette(
     palette = dict(_DEFAULT_PALETTE)
     pinv_lam = [
         m for m in methods
-        if canonicalize_method(m).startswith("3c λ=")
+        if canonicalize_method(m).startswith("bcd+stacked_pinv λ=")
         or str(m).startswith("PINV_BCD λ=")
+        or str(m).startswith("3c λ=")  # pre-migration mislabel
     ]
     # Skip blue/orange/yellow used by Uncoupled / 1b / 1a.
     lam_colors = (
@@ -425,6 +540,17 @@ def method_init_seed(
 # Data generation
 # ---------------------------------------------------------------------------
 
+def _unpack_problem(
+    result: Tuple,
+) -> Tuple[HMM, List[np.ndarray], List[np.ndarray], float]:
+    """Normalize ``make_problem`` / custom makers to 4-tuple with JPT time."""
+    if len(result) >= 4:
+        hmm, jpts, data, jpt_s = result[0], result[1], result[2], result[3]
+        return hmm, jpts, data if data is not None else [], float(jpt_s or 0.0)
+    hmm, jpts, data = result[0], result[1], result[2]
+    return hmm, jpts, data if data is not None else [], 0.0
+
+
 def make_problem(
     K: int,
     D: int,
@@ -438,11 +564,11 @@ def make_problem(
     force_regenerate: bool = False,
     cache_dir: Optional[str] = None,
     store_data: bool = True,
-) -> Tuple[HMM, List[np.ndarray], List[np.ndarray]]:
+) -> Tuple[HMM, List[np.ndarray], List[np.ndarray], float]:
     """
     Generate a random HMM, sample length-m sequences, and build empirical JPTs.
 
-    When ``use_cache`` is True (default), looks under ``tests/output/jpt_cache``
+    When ``use_cache`` is True (default), looks under ``tests/output/data/jpt_cache``
     (or ``cache_dir``) for a matching ``(K,D,N,m,ε,spread,seed)`` NPZ and
     reuses it.  On a miss, generates and writes the NPZ for next time.
 
@@ -453,9 +579,10 @@ def make_problem(
 
     Returns
     -------
-    hmm, jpts, data
+    hmm, jpts, data, jpt_elapsed_s
         ``data`` is the raw per-channel observation list (needed for Baum–Welch).
-        Cached entries always store ``data`` when ``store_data=True`` (default).
+        ``jpt_elapsed_s`` is wall time for ``JPTBuilder.empirical_set`` (cached
+        entries reuse the stored timing from generation when available).
     """
     from tests.common.jpt_cache import (
         DEFAULT_JPT_CACHE_DIR,
@@ -477,9 +604,9 @@ def make_problem(
             cache_dir=cache_root,
         )
         if path.is_file() and not force_regenerate:
-            hmm, jpts, data = load_problem(path)
+            hmm, jpts, data, jpt_s = load_problem(path)
             if data is not None or not store_data:
-                return hmm, jpts, data if data is not None else []
+                return hmm, jpts, data if data is not None else [], float(jpt_s)
             # Partial cache (JPTs only) while caller needs sequences — regenerate.
 
     rng = np.random.default_rng(seed)
@@ -491,7 +618,9 @@ def make_problem(
     )
     sampler = sample_hmm_fast if m >= 100_000 else sample_hmm
     data = sampler(hmm, m=m, rng=rng)
+    t_jpt0 = time.perf_counter()
     jpts = JPTBuilder.empirical_set(data, D=D).arrays()
+    jpt_elapsed_s = float(time.perf_counter() - t_jpt0)
 
     if use_cache and seed is not None and path is not None:
         save_problem(
@@ -499,8 +628,9 @@ def make_problem(
             data if store_data else None,
             K=K, D=D, N=N, m=m,
             epsilon=epsilon, emission_spread=emission_spread, seed=int(seed),
+            jpt_elapsed_s=jpt_elapsed_s,
         )
-    return hmm, jpts, data
+    return hmm, jpts, data, jpt_elapsed_s
 
 def _score_aligned(
     name: str,
@@ -602,10 +732,15 @@ def fit_cp_methods(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, 1a, 1b, 3c, and 4b CPDs (taxonomy IDs).
+    Fit the active CP panel (default: Uncoupled, 1a, 1b, 2c, 3c).
 
-    3c and 4b default to **cold start** (``hard_warm_start=False``).
-    Pass ``hard_warm_start=True`` to initialize them from the 1a fit.
+    Taxonomy **3c** is extrap/pinv (``cpd_als_extrap`` + ``stacked_pinv``),
+    not experimental ``bcd+stacked_pinv``.  Experimental BCD lives under
+    ``fit_hard_variants`` / registry keys ``bcd+stacked_*``.
+
+    Legacy hard/struct kwargs (``hard_warm_start``, ``hard_lambda_T``, …)
+    still apply to ``1b`` when present.  Other taxonomy combos go through
+    ``make_solver``.
 
     ``perm_method`` controls internal (cross-channel) state alignment.
     Matching is always on transition matrices ``T`` with one joint
@@ -637,8 +772,6 @@ def fit_cp_methods(
     rng_u = _rng("Uncoupled")
     rng_c = _rng("1a")
     rng_a = _rng("1b")
-    rng_h = _rng("3c")
-    rng_s = _rng("4b")
 
     wanted = set(canonicalize_methods(active_cp_methods()))
     out = {}
@@ -655,11 +788,6 @@ def fit_cp_methods(
             perm_method=perm_method, rng=rng_c,
             store_jpt_recon_history=False,
         ).fit(jpts)
-    hard_kw = dict(
-        K=K, max_iter=max_iter, tol=tol,
-        init=hard_init, init_epsilon=hard_init_epsilon,
-        store_jpt_recon_history=False,
-    )
     r_c_ws = out.get("1a")
     if "1b" in wanted:
         out["1b"] = Coupled_ALS_NNLS_CPD(
@@ -669,24 +797,8 @@ def fit_cp_methods(
             lambda_T=hard_lambda_T,
             store_jpt_recon_history=False,
         ).fit(jpts)
-    if "3c" in wanted:
-        out["3c"] = PINV_BCD_CPD(
-            rng=rng_h, **hard_kw,
-            warm_start=r_c_ws if hard_warm_start else None,
-            lambda_T=hard_lambda_T,
-            perm_method=perm_method,
-            align_signal=align_signal,
-        ).fit(jpts)
-    if "4b" in wanted:
-        out["4b"] = Structured_BCD_CPD(
-            rng=rng_s, **hard_kw,
-            warm_start=r_c_ws if hard_warm_start else None,
-            lambda_T=0.0, alpha=structured_alpha,
-            perm_method=perm_method,
-            align_signal=align_signal,
-        ).fit(jpts)
 
-    # Generic taxonomy combos (e.g. 6a/6b extrap) via the composable registry.
+    # Taxonomy combos (2c, 3c, …) via the composable registry.
     from hmm_lib.solvers.coupled.naming import combo_parts
     from hmm_lib.solvers.coupled.registry import make_solver
 
@@ -705,7 +817,8 @@ def fit_cp_methods(
             store_jpt_recon_history=False,
             rng=_rng(mid),
             alpha=structured_alpha,
-            lambda_T=0.0,
+            lambda_T=hard_lambda_T if mid in ("1b", "2c") else 0.0,
+            warm_start=r_c_ws if hard_warm_start and mid in ("1b", "2c", "3c") else None,
         )
         if fit == "cpd_als_extrap":
             kw["momentum_beta"] = 0.1
@@ -785,12 +898,38 @@ def trial_errors(
 # Plotting / IO helpers
 # ---------------------------------------------------------------------------
 
-def default_output_dir(category: str = "sweeps") -> str:
-    """Return ``tests/output/<category>/``, creating it if needed."""
-    root = os.path.dirname(os.path.dirname(__file__))
-    out = os.path.join(root, "output", category)
+def _tests_output_root() -> str:
+    """Absolute ``tests/output`` directory."""
+    return os.path.join(os.path.dirname(os.path.dirname(__file__)), "output")
+
+
+def default_data_dir(category: str = "sweeps") -> str:
+    """Return ``tests/output/data/<category>/``, creating it if needed.
+
+    Checkpoints, fits NPZs, logs, and caches live here.
+    """
+    out = os.path.join(_tests_output_root(), "data", category)
     os.makedirs(out, exist_ok=True)
     return out
+
+
+def default_plot_dir(category: str = "sweeps") -> str:
+    """Return ``tests/output/plots/<category>/``, creating it if needed.
+
+    PDF / PNG figures live here (separate from JSON / NPZ data).
+    """
+    out = os.path.join(_tests_output_root(), "plots", category)
+    os.makedirs(out, exist_ok=True)
+    return out
+
+
+def default_output_dir(category: str = "sweeps") -> str:
+    """Alias for :func:`default_data_dir` (JSON / fits locality).
+
+    Prefer :func:`default_data_dir` / :func:`default_plot_dir` at new call
+    sites.  Figures belong under ``default_plot_dir``.
+    """
+    return default_data_dir(category)
 
 
 # ---------------------------------------------------------------------------
@@ -860,8 +999,8 @@ def fits_dir_for_results_json(results_path: str) -> str:
     """
     Companion directory for per-trial fit NPZs.
 
-    ``tests/output/sweeps/sweep_noise.json`` →
-    ``tests/output/sweeps/sweep_noise_fits/``.
+    ``tests/output/data/sweeps/sweep_noise.json`` →
+    ``tests/output/data/sweeps/sweep_noise_fits/``.
     """
     base, _ = os.path.splitext(results_path)
     return base + "_fits"
@@ -1262,6 +1401,7 @@ def save_sweep_results(
     plot: Optional[Dict[str, Any]] = None,
     summary: Optional[Dict[str, Dict[str, np.ndarray]]] = None,
     problem_seeds: Optional[Dict[int, List[int]]] = None,
+    raw_jpt: Optional[Dict[int, List[float]]] = None,
 ) -> None:
     """
     Atomically write per-trial sweep results to JSON.
@@ -1271,6 +1411,8 @@ def save_sweep_results(
 
     ``problem_seeds`` is ``{value_idx: [seed_trial0, ...]}`` — the RNG seed used
     to generate the shared HMM/JPT for each trial (init seeds default to this).
+    ``raw_jpt`` stores per-trial JPT build times (added into CPD wall times
+    when plotting).
     """
     n_values = len(sweep_values)
     methods = canonicalize_methods(methods)
@@ -1280,9 +1422,13 @@ def save_sweep_results(
     if raw_time:
         raw_time = {canonicalize_method(k): v for k, v in raw_time.items()}
     errors, times = _dict_lists_from_raw(methods, n_values, raw, raw_time)
+    if raw_jpt is None:
+        raw_jpt = {i: [] for i in range(n_values)}
+    jpt_lists = [list(raw_jpt.get(i, [])) for i in range(n_values)]
     if summary is None:
         summary = aggregate_sweep(sweep_values, raw, methods=methods)
         _attach_timing(summary, sweep_values, raw_time, methods)
+        _attach_jpt_timing(summary, sweep_values, raw_jpt, methods)
     else:
         summary = remap_dict_keys(summary)
 
@@ -1304,6 +1450,7 @@ def save_sweep_results(
         "problem_seeds": _json_safe(_problem_seed_lists(n_values, problem_seeds)),
         "errors": _json_safe(errors),
         "times": _json_safe(times),
+        "jpt_times": _json_safe(jpt_lists),
         "summary": _summary_to_jsonable(summary, methods),
     }
 
@@ -1364,6 +1511,9 @@ def load_sweep_results(
     summary = aggregate_sweep(sweep_values, raw, methods=methods)
     if any(raw_time[m][0] for m in methods if raw_time[m]):
         _attach_timing(summary, sweep_values, raw_time, methods)
+    raw_jpt = _resume_jpt_times(path, sweep_values, resume=True)
+    if any(raw_jpt[i] for i in raw_jpt):
+        _attach_jpt_timing(summary, sweep_values, raw_jpt, methods)
     return sweep_values, summary, payload
 
 
@@ -1512,6 +1662,8 @@ def _backfill_bw_multistream(
     use_cache: bool = True,
     force_regenerate: bool = False,
     cache_dir: Optional[str] = None,
+    bw_policy: Optional[BwTrialPolicy] = None,
+    companion_scaling: str = "none",
 ) -> int:
     """
     Append missing ``BW_multistream`` scores onto CP-only checkpoints.
@@ -1525,6 +1677,11 @@ def _backfill_bw_multistream(
     if BW_METHOD not in methods:
         return 0
 
+    from tests.common.sweep_scaling import companion_overrides
+
+    if bw_policy is None:
+        bw_policy = BwTrialPolicy.from_meta(True, bw_runs_eff, meta_out)
+
     make_fn = make_problem_fn or make_problem
     n_filled = 0
     cache_kw = dict(
@@ -1536,15 +1693,24 @@ def _backfill_bw_multistream(
     for i, v in enumerate(sweep_values):
         if problem_cfg_fn is not None:
             problem_cfg = problem_cfg_fn(i, v)
+            effective_m = int(problem_cfg.get("m", 0))
         else:
             cfg = dict(base_config)
             cfg[override_param] = v
+            cfg.update(
+                companion_overrides(
+                    override_param, v, base_config, profile=companion_scaling,
+                )
+            )
             problem_cfg, _ = _split_config(cfg)
+            effective_m = int(cfg.get("m", base_config.get("m", 0)))
 
         n_cp = len(raw[methods[0]][i])
         n_bw = len(raw[BW_METHOD][i])
         for j in range(min(n_cp, bw_runs_eff, n_trials)):
             if j < n_bw:
+                continue
+            if not bw_policy.should_run(j, effective_m):
                 continue
             if j < len(problem_seeds[i]):
                 problem_seed = int(problem_seeds[i][j])
@@ -1553,8 +1719,8 @@ def _backfill_bw_multistream(
 
             t0 = time.perf_counter()
             with quiet_nested_tqdm():
-                hmm, _jpts, data = make_fn(
-                    seed=problem_seed, **problem_cfg, **cache_kw,
+                hmm, _jpts, data, _jpt_s = _unpack_problem(
+                    make_fn(seed=problem_seed, **problem_cfg, **cache_kw)
                 )
                 perm_method = "brute" if hmm.K <= 6 else "qap"
                 scored: List[TrialResult] = []
@@ -1571,6 +1737,9 @@ def _backfill_bw_multistream(
             for tr in scored:
                 raw[tr.method][i].append(float(tr.total_err))
                 raw_time[tr.method][i].append(float(tr.elapsed_s))
+                if tr.method == BW_METHOD:
+                    bw_policy.record_bw(tr.elapsed_s, effective_m)
+            meta_out.update(bw_policy.meta_updates())
             n_filled += 1
             trial_scores = {tr.method: float(tr.total_err) for tr in scored}
             print(
@@ -1596,6 +1765,7 @@ def _backfill_bw_multistream(
                     meta=meta_out,
                     plot=plot,
                     problem_seeds=problem_seeds,
+                    raw_jpt=raw_jpt,
                 )
 
     if n_filled:
@@ -1677,9 +1847,10 @@ def fit_hard_variants(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit 1a (baseline) and cold-start BCD variants (3b/3c/3d/4b).
+    Fit 1a (baseline) and cold-start experimental BCD / struct variants.
 
-    All BCD solvers use identity-perturbed init and **no warm-start**.
+    Keys match ``HARD_VARIANT_IDS`` (``bcd+stacked_*``, ``2b``) — never
+    taxonomy ``3c`` (that id is extrap/pinv on the promising panel).
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
@@ -1695,11 +1866,11 @@ def fit_hard_variants(
         )
 
     rng_c = _rng("1a")
-    rng_h = _rng("3c")
-    rng_s = _rng("4b")
-    rng_lam = _rng("3c_lambda")
-    rng_nnls = _rng("3b")
-    rng_mirror = _rng("3d")
+    rng_h = _rng("bcd+stacked_pinv")
+    rng_s = _rng("2b")
+    rng_lam = _rng("bcd+stacked_pinv_lambda")
+    rng_nnls = _rng("bcd+stacked_nnls")
+    rng_mirror = _rng("bcd+stacked_mirror")
 
     r_c = CoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -1729,11 +1900,11 @@ def fit_hard_variants(
 
     return {
         "1a": r_c,
-        "3c": r_hard,
-        "3c_lambda": r_lam,
-        "3b": r_nnls,
-        "3d": r_mirror,
-        "4b": r_struct,
+        "bcd+stacked_pinv": r_hard,
+        "bcd+stacked_pinv_lambda": r_lam,
+        "bcd+stacked_nnls": r_nnls,
+        "bcd+stacked_mirror": r_mirror,
+        "2b": r_struct,
     }
 
 
@@ -1798,7 +1969,7 @@ def fit_spread_lambda_comparison(
     init_seeds: Optional[Mapping[str, int]] = None,
 ) -> Dict[str, "FitResult"]:
     """
-    Fit Uncoupled, 1a, 4b (λ_T=0), and 3c at each λ_T (cold start).
+    Fit Uncoupled, 1a, 2b (λ_T=0), and bcd/pinv at each λ_T (cold start).
     """
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
@@ -1815,7 +1986,7 @@ def fit_spread_lambda_comparison(
 
     rng_u = _rng("Uncoupled")
     rng_c = _rng("1a")
-    rng_s = _rng("4b")
+    rng_s = _rng("2b")
 
     r_u = UncoupledCPD(
         K=K, max_iter=max_iter, tol=tol,
@@ -1838,7 +2009,7 @@ def fit_spread_lambda_comparison(
     out: Dict[str, "FitResult"] = {
         "Uncoupled": r_u,
         "1a": r_c,
-        "4b": Structured_BCD_CPD(**struct_kw).fit(jpts),
+        "2b": Structured_BCD_CPD(**struct_kw).fit(jpts),
     }
     for lam in lambda_values:
         name = pinv_bcd_lambda_method_name(lam)
@@ -1863,7 +2034,6 @@ def fit_spread_lambda_structured_comparison(
     init: str = "identity_perturbed",
     init_epsilon: float = 0.1,
     alpha: float = DEFAULT_COUPLED_ALPHA,
-    use_nnls_O: bool = False,
     align_signal: str = "T",
     init_seeds: Optional[Mapping[str, int]] = None,
     **kwargs,
@@ -1939,7 +2109,6 @@ def trial_spread_lambda_structured_errors(
     perm_method: Optional[str] = None,
     lambda_values: Tuple[float, ...] = DEFAULT_LAMBDA_T_VALUES,
     alpha: float = DEFAULT_COUPLED_ALPHA,
-    use_nnls_O: bool = False,
     data: Optional[List[np.ndarray]] = None,
     include_bw: bool = False,
     bw_max_iter: int = 100,
@@ -2091,6 +2260,198 @@ def _attach_timing(
         summary[m]["time_trials"] = time_summary[m]["trials"]
 
 
+def _resume_jpt_times(
+    results_path: Optional[str],
+    sweep_values: List,
+    *,
+    resume: bool,
+) -> Dict[int, List[float]]:
+    """Load per-trial JPT build times from a checkpoint (or empty lists)."""
+    n_values = len(sweep_values)
+    empty = {i: [] for i in range(n_values)}
+    if not resume or not results_path or not os.path.isfile(results_path):
+        return empty
+    try:
+        with open(results_path, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return empty
+    rows = payload.get("jpt_times")
+    if not isinstance(rows, list):
+        return empty
+    out = {i: [] for i in range(n_values)}
+    for i, vals in enumerate(rows):
+        if i >= n_values:
+            break
+        out[i] = [float(x) for x in (vals or [])]
+    return out
+
+
+def _attach_jpt_timing(
+    summary: Dict[str, Dict[str, np.ndarray]],
+    sweep_values: List,
+    raw_jpt: Dict[int, List[float]],
+    methods: Tuple[str, ...],
+) -> None:
+    """
+    Attach JPT build-time stats as a separate ``JPT`` series for runtime plots.
+
+    CPD / Uncoupled fit times stay as fit-only; BW unchanged.  The shared
+    JPT construction cost is plotted as its own colour-family series.
+    """
+    from hmm_lib.utils.plot.style import JPT_METHOD
+
+    n = len(sweep_values)
+    jpt_means = np.full(n, np.nan)
+    jpt_stds = np.full(n, np.nan)
+    jpt_med = np.full(n, np.nan)
+    jpt_q10 = np.full(n, np.nan)
+    jpt_q90 = np.full(n, np.nan)
+    jpt_trials: List[np.ndarray] = []
+    for i in range(n):
+        vals = np.asarray(raw_jpt.get(i, []), dtype=float)
+        jpt_trials.append(vals)
+        if vals.size:
+            jpt_means[i] = float(vals.mean())
+            jpt_stds[i] = float(vals.std())
+            jpt_med[i] = float(np.median(vals))
+            jpt_q10[i] = float(np.quantile(vals, 0.10))
+            jpt_q90[i] = float(np.quantile(vals, 0.90))
+    for m in methods:
+        if m not in summary:
+            continue
+        summary[m]["jpt_time_mean"] = jpt_means.copy()
+        summary[m]["jpt_time_std"] = jpt_stds.copy()
+        summary[m]["jpt_time_trials"] = list(jpt_trials)
+
+    if not any(t.size for t in jpt_trials):
+        return
+
+    # Synthetic series so runtime panels can draw JPT with its own style.
+    summary[JPT_METHOD] = {
+        "mean": np.full(n, np.nan),
+        "std": np.full(n, np.nan),
+        "median": np.full(n, np.nan),
+        "q10": np.full(n, np.nan),
+        "q90": np.full(n, np.nan),
+        "trials": [np.asarray([]) for _ in range(n)],
+        "time_mean": jpt_means,
+        "time_std": jpt_stds,
+        "time_median": jpt_med,
+        "time_q10": jpt_q10,
+        "time_q90": jpt_q90,
+        "time_trials": list(jpt_trials),
+    }
+
+
+def format_param_banner(
+    meta: Optional[Mapping[str, Any]] = None,
+    *,
+    exclude: Optional[Iterable[str]] = None,
+) -> str:
+    """Compact bottom-banner string of fixed sweep parameters."""
+    meta = dict(meta or {})
+    base = dict(meta.get("base_config") or {})
+    keys = (
+        ("K", "K"), ("D", "D"), ("N", "N"), ("m", "m"),
+        ("epsilon", "ε"), ("emission_spread", "spread"),
+        ("n_trials", "runs"), ("signal_std", "σ_sig"),
+    )
+    skip = set(exclude or ())
+    override = str(meta.get("override_param") or "")
+    parts: List[str] = []
+    for key, label in keys:
+        if key in skip or key == override:
+            continue
+        val = meta.get(key, base.get(key))
+        if val is None:
+            continue
+        if key == "m":
+            try:
+                parts.append(f"{label}={int(val):,}")
+            except (TypeError, ValueError):
+                parts.append(f"{label}={val}")
+        elif isinstance(val, float):
+            parts.append(f"{label}={val:g}")
+        else:
+            parts.append(f"{label}={val}")
+    scaling = meta.get("companion_scaling")
+    if scaling and scaling not in ("none", "", "isolated"):
+        parts.append(f"scaling={scaling}")
+    return "   ".join(parts)
+
+
+def short_sweep_title(param_label: str) -> str:
+    """Short plot title without embedding fixed parameters."""
+    return f"HMM reconstruction error vs {param_label}"
+
+
+# Sweep figure typography (~50% larger than the previous defaults).
+_FS_SCALE = 1.5
+_FS_BANNER = 8 * _FS_SCALE          # 12
+_FS_SUPTITLE = 12 * _FS_SCALE       # 18
+_FS_AX_TITLE = 10 * _FS_SCALE       # 15
+_FS_AX_TITLE_LG = 11 * _FS_SCALE    # 16.5
+_FS_LEGEND = 8 * _FS_SCALE          # 12
+_FS_TICK = 9 * _FS_SCALE            # 13.5
+_FS_TICK_ROT = 8 * _FS_SCALE        # 12
+_FS_AXIS_LABEL = 10 * _FS_SCALE     # 15
+_FS_ANNOT = 8 * _FS_SCALE           # 12
+_FS_FOOTNOTE = 7.5 * _FS_SCALE      # 11.25
+
+
+def _style_axes_fonts(ax) -> None:
+    """Axis / tick label sizes for sweep panels."""
+    ax.tick_params(axis="both", which="major", labelsize=_FS_TICK)
+    ax.tick_params(axis="both", which="minor", labelsize=_FS_TICK_ROT)
+    ax.xaxis.label.set_size(_FS_AXIS_LABEL)
+    ax.yaxis.label.set_size(_FS_AXIS_LABEL)
+
+
+def _add_param_banner(fig, banner: Optional[str]) -> None:
+    """Draw a small parameter strip at the bottom of the figure."""
+    if not banner:
+        return
+    try:
+        eng = fig.get_layout_engine()
+        if eng is not None and hasattr(eng, "set"):
+            # Leave room for banner (bottom) and suptitle (top).
+            eng.set(rect=(0.02, 0.06, 0.98, 0.90))
+    except Exception:
+        pass
+    fig.text(
+        0.5, 0.015, banner,
+        ha="center", va="bottom",
+        fontsize=_FS_BANNER, color="0.35",
+        family="sans-serif",
+    )
+
+
+def _apply_figure_title(fig, title: str) -> None:
+    """Suptitle with reserved top margin (avoids overlap with subplot titles)."""
+    fig.suptitle(title, fontsize=_FS_SUPTITLE, fontweight="bold", y=0.995)
+    try:
+        eng = fig.get_layout_engine()
+        if eng is not None and hasattr(eng, "set"):
+            eng.set(rect=(0.02, 0.05, 0.98, 0.90))
+    except Exception:
+        pass
+
+
+def _save_figure(fig, path: Optional[str], show: bool = False) -> None:
+    """Save a vector PDF (single crisp artifact per plot)."""
+    import matplotlib.pyplot as plt
+
+    if path:
+        base, _ = os.path.splitext(path)
+        pdf_path = f"{base}.pdf"
+        fig.savefig(pdf_path, format="pdf", bbox_inches="tight")
+        print(f"  Saved {pdf_path}")
+    if show:
+        plt.show()
+    plt.close(fig)
+
+
 def _has_timing(
     summary: Dict[str, Dict[str, np.ndarray]],
     methods: Tuple[str, ...],
@@ -2162,6 +2523,7 @@ def run_sweep(
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
     bw_runs: Optional[int] = None,
+    bw_max_trial_sec: Optional[float] = 300.0,
     results_path: Optional[str] = None,
     resume: bool = False,
     meta: Optional[Dict[str, Any]] = None,
@@ -2170,6 +2532,7 @@ def run_sweep(
     use_cache: bool = True,
     force_regenerate: bool = False,
     cache_dir: Optional[str] = None,
+    companion_scaling: str = "none",
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """
     For each value in ``sweep_values``, set ``base_config[override_param] = v``,
@@ -2207,6 +2570,7 @@ def run_sweep(
         bw_max_iter=bw_max_iter,
         bw_max_samples=bw_max_samples,
         bw_runs=bw_runs,
+        bw_max_trial_sec=bw_max_trial_sec,
         results_path=results_path,
         resume=resume,
         meta=meta,
@@ -2214,6 +2578,7 @@ def run_sweep(
         use_cache=use_cache,
         force_regenerate=force_regenerate,
         cache_dir=cache_dir,
+        companion_scaling=companion_scaling,
     )
 
 
@@ -2232,6 +2597,7 @@ def run_custom_sweep(
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
     bw_runs: Optional[int] = None,
+    bw_max_trial_sec: Optional[float] = 300.0,
     results_path: Optional[str] = None,
     resume: bool = False,
     meta: Optional[Dict[str, Any]] = None,
@@ -2272,6 +2638,7 @@ def run_custom_sweep(
         bw_max_iter=bw_max_iter,
         bw_max_samples=bw_max_samples,
         bw_runs=bw_runs,
+        bw_max_trial_sec=bw_max_trial_sec,
         results_path=results_path,
         resume=resume,
         meta=meta,
@@ -2299,6 +2666,7 @@ def _run_sweep_loop(
     bw_max_iter: int,
     bw_max_samples: Optional[int],
     bw_runs: Optional[int] = None,
+    bw_max_trial_sec: Optional[float] = 300.0,
     results_path: Optional[str],
     resume: bool,
     meta: Optional[Dict[str, Any]],
@@ -2306,6 +2674,7 @@ def _run_sweep_loop(
     use_cache: bool = True,
     force_regenerate: bool = False,
     cache_dir: Optional[str] = None,
+    companion_scaling: str = "none",
 ) -> Tuple[List, Dict[str, Dict[str, np.ndarray]]]:
     """Shared trial loop for ``run_sweep`` / ``run_custom_sweep``."""
     bw_runs_eff = (
@@ -2322,6 +2691,7 @@ def _run_sweep_loop(
             **(meta or {}),
         },
     )
+    raw_jpt = _resume_jpt_times(results_path, sweep_values, resume=resume)
 
     meta_out = dict(meta or {})
     meta_out.setdefault("n_trials", n_trials)
@@ -2338,6 +2708,13 @@ def _run_sweep_loop(
     meta_out["jpt_force_regenerate"] = bool(force_regenerate)
     if cache_dir is not None:
         meta_out["jpt_cache_dir"] = str(cache_dir)
+    meta_out["companion_scaling"] = str(companion_scaling)
+    bw_policy = BwTrialPolicy.from_meta(
+        include_bw, bw_runs_eff, meta_out, max_trial_sec=bw_max_trial_sec,
+    )
+    meta_out.update(bw_policy.meta_updates())
+
+    from tests.common.sweep_scaling import companion_overrides
 
     cache_kw = dict(
         use_cache=use_cache,
@@ -2359,11 +2736,13 @@ def _run_sweep_loop(
             bw_runs_eff=bw_runs_eff,
             bw_max_iter=bw_max_iter,
             bw_max_samples=bw_max_samples,
+            bw_policy=bw_policy,
             results_path=results_path,
             sweep_name=sweep_name,
             param_name=param_name,
             meta_out=meta_out,
             plot=plot,
+            companion_scaling=companion_scaling,
             **cache_kw,
         )
 
@@ -2381,17 +2760,23 @@ def _run_sweep_loop(
     for i, v in enumerate(sweep_values):
         cfg = dict(base_config)
         cfg[override_param] = v
+        cfg.update(
+            companion_overrides(
+                override_param, v, base_config, profile=companion_scaling,
+            )
+        )
         problem_cfg, solver_cfg = _split_config(cfg)
+        effective_m = int(cfg.get("m", base_config.get("m", 0)))
         for j in range(n_trials):
             if _trial_already_done(raw, methods, i, j):
                 continue
 
             problem_seed = int(seeds[j])
-            include_bw_trial = bool(include_bw) and (j < bw_runs_eff)
+            include_bw_trial = bw_policy.should_run(j, effective_m)
             with quiet_nested_tqdm():
                 t_trial0 = time.perf_counter()
-                hmm, jpts, data = make_problem(
-                    seed=problem_seed, **problem_cfg, **cache_kw,
+                hmm, jpts, data, jpt_s = _unpack_problem(
+                    make_problem(seed=problem_seed, **problem_cfg, **cache_kw)
                 )
                 if trial_fn is None:
                     trials = trial_errors(
@@ -2418,10 +2803,14 @@ def _run_sweep_loop(
                     )
                 duration_s = time.perf_counter() - t_trial0
 
+            raw_jpt[i].append(float(jpt_s))
             for tr in trials:
                 raw[tr.method][i].append(tr.total_err)
                 raw_time[tr.method][i].append(tr.elapsed_s)
+                if tr.method == BW_METHOD:
+                    bw_policy.record_bw(tr.elapsed_s, effective_m)
             problem_seeds[i].append(problem_seed)
+            meta_out.update(bw_policy.meta_updates())
 
             done += 1
             trial_scores = {tr.method: float(tr.total_err) for tr in trials}
@@ -2457,6 +2846,7 @@ def _run_sweep_loop(
                     meta=meta_out,
                     plot=plot,
                     problem_seeds=problem_seeds,
+                    raw_jpt=raw_jpt,
                 )
 
     bar.close()
@@ -2471,6 +2861,7 @@ def _run_sweep_loop(
 
     summary = aggregate_sweep(sweep_values, raw, methods=methods)
     _attach_timing(summary, sweep_values, raw_time, methods)
+    _attach_jpt_timing(summary, sweep_values, raw_jpt, methods)
 
     if results_path:
         save_sweep_results(
@@ -2485,6 +2876,7 @@ def _run_sweep_loop(
             plot=plot,
             summary=summary,
             problem_seeds=problem_seeds,
+            raw_jpt=raw_jpt,
         )
         print(f"Saved sweep results → {results_path}")
         print(f"Fit artifacts       → {fits_dir_for_results_json(results_path)}/")
@@ -2514,18 +2906,23 @@ def _plot_band(
     for i, m in enumerate(methods):
         s = summary[m]
         color = pal.get(m, method_color(m, i))
-        marker = METHOD_MARKERS.get(m, method_marker(m, i))
-        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
+        props = _method_line_kwargs(m, i, palette)
+        ls = props["ls"]
         med = s["median"]
         q10, q90 = s["q10"], s["q90"]
         if log_y:
             q10 = _safe_lower(q10)
             q90 = _safe_lower(q90)
             med = _safe_lower(med)
-        ax.fill_between(x, q10, q90, color=color, alpha=0.20, linewidth=0)
+        ax.fill_between(x, q10, q90, color=color, alpha=0.28, linewidth=0)
         ax.plot(
-            x, med, color=color, ls=ls, marker=marker, lw=2.0, ms=5.5,
-            mec="white", mew=0.8, label=method_legend(m),
+            x, med,
+            lw=2.2, ms=6.5,
+            label=method_legend(m),
+            **{k: props[k] for k in (
+                "color", "ls", "marker", "fillstyle",
+                "markerfacecolor", "markeredgecolor", "markeredgewidth",
+            )},
         )
         for xi, vals in zip(x, s["trials"]):
             if len(vals) <= 1:
@@ -2552,6 +2949,27 @@ def _timing_summary_view(
             "trials": s["time_trials"],
         }
     return out
+
+
+def _method_line_kwargs(
+    method: str,
+    index: int,
+    palette: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """Colour + marker kwargs for errorbar / plot lines."""
+    pal = palette or _PALETTE
+    props = method_marker_props(method, index)
+    color = pal.get(method, props["color"])
+    props = dict(props)
+    props["color"] = color
+    if props.get("fillstyle") == "none":
+        props["markeredgecolor"] = color
+        props["markerfacecolor"] = "none"
+    else:
+        props["markerfacecolor"] = color
+        props["markeredgecolor"] = color
+    props["ls"] = METHOD_LINESTYLES.get(method, method_linestyle(method, index))
+    return props
 
 
 def _format_box_tick(v: float, *, log_x: bool) -> str:
@@ -2585,7 +3003,7 @@ def _apply_exact_xticks(ax, sweep_values, *, log_x: bool) -> None:
     for label in ax.get_xticklabels():
         label.set_rotation(45 if rotate else 0)
         label.set_ha("right" if rotate else "center")
-        label.set_fontsize(8 if rotate else 9)
+        label.set_fontsize(_FS_TICK_ROT if rotate else _FS_TICK)
 
 
 def perm_switch_x(
@@ -2658,7 +3076,7 @@ def draw_perm_switch(
             xcut, 0.98, "brute → QAP",
             transform=ax.get_xaxis_transform(),
             rotation=90, va="top", ha="right",
-            fontsize=8, color="0.25", fontweight="bold",
+            fontsize=_FS_ANNOT, color="0.25", fontweight="bold",
             clip_on=False,
         )
 
@@ -2673,7 +3091,7 @@ def draw_perm_switch(
     )
     fig.text(
         0.5, 0.01, note,
-        ha="center", va="bottom", fontsize=7.5, style="italic",
+        ha="center", va="bottom", fontsize=_FS_FOOTNOTE, style="italic",
         color="0.25",
     )
 
@@ -2701,7 +3119,7 @@ def _populated_sweep_indices(
 def _plot_box(
     ax, x, summary, *, log_y: bool, log_x: bool, methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
-    box_alpha: float = 0.55,
+    box_alpha: float = 0.78,
 ) -> None:
     """
     Clustered box plots: one group per sweep value, methods side-by-side.
@@ -2727,16 +3145,17 @@ def _plot_box(
     centers = np.arange(len(populated), dtype=float)
     tick_labels = [_format_box_tick(float(x[i]), log_x=log_x) for i in populated]
 
-    # Grey separators between x-groups (not background bands).
+    # Separators between x-groups (~70% as dark as the previous strong lines).
     for left, right in zip(centers[:-1], centers[1:]):
         ax.axvline(
             0.5 * (left + right),
-            color="0.65", alpha=0.55, lw=0.9, zorder=0,
+            color="0.37", alpha=0.76, lw=1.05, zorder=0,
         )
 
     for k, m in enumerate(methods):
         color = pal.get(m, method_color(m, k))
-        marker = METHOD_MARKERS.get(m, method_marker(m, k))
+        props = _method_line_kwargs(m, k, palette)
+        marker = props["marker"]
         positions: List[float] = []
         data: List[np.ndarray] = []
         raw_trials: List[np.ndarray] = []
@@ -2767,29 +3186,35 @@ def _plot_box(
             patch_artist=True, manage_ticks=False,
             showfliers=True, whis=1.5,
             flierprops=dict(
-                marker=marker, markersize=5.5,
-                markerfacecolor=color, markeredgecolor="white",
-                markeredgewidth=0.45, alpha=0.95, linestyle="none",
+                marker=marker,
+                markersize=6.0,
+                markerfacecolor=props.get("markerfacecolor", color),
+                markeredgecolor=props.get("markeredgecolor", color),
+                markeredgewidth=props.get("markeredgewidth", 1.2),
+                fillstyle=props.get("fillstyle", "full"),
+                alpha=1.0,
+                linestyle="none",
                 zorder=3,
             ),
             zorder=2,
         )
         for patch in bp["boxes"]:
-            patch.set_facecolor(color)
+            # Pale fill; full-strength edge matches markers / median line.
+            patch.set_facecolor(pale_color(color, mix=0.55))
             patch.set_alpha(box_alpha)
             patch.set_edgecolor(color)
-            patch.set_linewidth(1.0)
+            patch.set_linewidth(1.35)
             patch.set_zorder(2)
         for elt in ("whiskers", "caps"):
             for line in bp[elt]:
                 line.set_color(color)
-                line.set_alpha(0.85)
-                line.set_linewidth(1.0)
+                line.set_alpha(1.0)
+                line.set_linewidth(1.25)
                 line.set_zorder(2)
         for line in bp["medians"]:
-            line.set_color("black")
-            line.set_alpha(0.75)
-            line.set_linewidth(1.1)
+            line.set_color("0.15")
+            line.set_alpha(1.0)
+            line.set_linewidth(1.2)
             line.set_zorder(2)
         # Hide fliers for single-trial stubs (synthetic spread is not real data).
         for fl, vals in zip(bp["fliers"], raw_trials):
@@ -2797,17 +3222,22 @@ def _plot_box(
                 fl.set_data([], [])
 
         ax.plot(
-            [], [], linestyle="none", marker=marker, markersize=7,
-            color=color, markerfacecolor=color, alpha=0.9,
-            markeredgecolor="white", markeredgewidth=0.45,
+            [], [], linestyle="none", markersize=7,
             label=method_legend(m),
+            **{k: props[k] for k in (
+                "marker", "fillstyle", "markerfacecolor",
+                "markeredgecolor", "markeredgewidth", "color",
+            )},
         )
 
     ax.set_xticks(centers)
     ax.set_xticklabels(tick_labels, rotation=45 if len(populated) > 10 else 0,
-                       ha="right" if len(populated) > 10 else "center")
+                       ha="right" if len(populated) > 10 else "center",
+                       fontsize=_FS_TICK_ROT if len(populated) > 10 else _FS_TICK)
     ax.set_xlim(centers[0] - 0.6, centers[-1] + 0.6)
     ax.grid(True, axis="y", alpha=0.3, which="both", zorder=0)
+    ax.tick_params(axis="y", which="major", labelsize=_FS_TICK)
+    ax.yaxis.label.set_size(_FS_AXIS_LABEL)
     ax.grid(False, axis="x")
     ax.set_axisbelow(True)
 
@@ -2822,7 +3252,7 @@ def _plot_time(
     log_x: bool = False,
     log_y: bool = True,
     style: str = "errorbar",
-    line_alpha: float = 0.55,
+    line_alpha: float = 1.0,
 ) -> None:
     """
     Mean fit time per sweep x (averaged over trials).
@@ -2841,8 +3271,8 @@ def _plot_time(
         if "time_mean" not in s:
             continue
         color = pal.get(m, method_color(m, i))
-        marker = METHOD_MARKERS.get(m, method_marker(m, i))
-        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
+        props = _method_line_kwargs(m, i, palette)
+        ls = props["ls"]
         mean = np.asarray(s["time_mean"], dtype=float)
         mask = np.isfinite(mean)
         if not np.any(mask):
@@ -2855,11 +3285,14 @@ def _plot_time(
             all_hi.append(hi[mask])
             yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
             ax.errorbar(
-                xm, ym, yerr=yerr, color=color, ls=ls, marker=marker,
-                lw=2.0, ms=6.0,
-                capsize=3, capthick=1.0, elinewidth=1.0,
-                alpha=line_alpha, mec="white", mew=0.8, mfc=color,
+                xm, ym, yerr=yerr,
+                lw=2.2, ms=6.5,
+                capsize=3.5, capthick=1.25, elinewidth=1.25,
                 label=method_legend(m), zorder=2,
+                **{k: props[k] for k in (
+                    "color", "ls", "marker", "fillstyle",
+                    "markerfacecolor", "markeredgecolor", "markeredgewidth",
+                )},
             )
         else:
             q10 = np.asarray(s["time_q10"], dtype=float)
@@ -2867,11 +3300,16 @@ def _plot_time(
             all_lo.append(q10[mask])
             all_hi.append(q90[mask])
             ax.fill_between(
-                xm, q10[mask], q90[mask], color=color, alpha=0.15, linewidth=0,
+                xm, q10[mask], q90[mask], color=color, alpha=0.28, linewidth=0,
             )
             ax.plot(
-                xm, ym, color=color, ls=ls, marker=marker, lw=2.0, ms=6.0,
-                alpha=line_alpha, mec="white", mew=0.8, label=method_legend(m),
+                xm, ym,
+                lw=2.2, ms=6.5,
+                label=method_legend(m),
+                **{k: props[k] for k in (
+                    "color", "ls", "marker", "fillstyle",
+                    "markerfacecolor", "markeredgecolor", "markeredgewidth",
+                )},
             )
             for xi, vals in zip(x, s["time_trials"]):
                 vals = np.asarray(vals, dtype=float)
@@ -2881,8 +3319,11 @@ def _plot_time(
                     np.full(vals.size, xi, dtype=float), vals,
                     ".", color=color, alpha=0.25, ms=3,
                 )
-    ax.set_ylabel("Mean fit time (s)")
-    ax.set_title("Runtime (mean ± std over trials)", fontsize=10, fontweight="bold")
+    ax.set_ylabel("Mean time (s)")
+    ax.set_title(
+        "Runtime (fit time per method; JPT = shared tensor build)",
+        fontsize=_FS_AX_TITLE, fontweight="bold",
+    )
     ax.grid(True, alpha=0.3, which="both")
     if log_x:
         ax.set_xscale("log")
@@ -2896,14 +3337,24 @@ def _plot_time(
 
 
 def _box_save_path(save_path: Optional[str]) -> Optional[str]:
-    """Derive ``…_box.png`` next to the main figure path."""
+    """Derive ``…_box.pdf`` next to the main figure path.
+
+    Style suffixes on the primary stem (``_errorbar``, ``_band``, ``_time``,
+    ``_box``) are stripped so the companion is always ``{sweep}_box.pdf``,
+    never ``{sweep}_errorbar_box.pdf``.
+    """
     if not save_path:
         return None
-    root, ext = os.path.splitext(save_path)
-    for suffix in ("_time", "_box"):
-        if root.endswith(suffix):
-            root = root[: -len(suffix)]
-    return f"{root}_box{ext or '.png'}"
+    root, _ = os.path.splitext(save_path)
+    changed = True
+    while changed:
+        changed = False
+        for suffix in ("_errorbar", "_band", "_time", "_box"):
+            if root.endswith(suffix):
+                root = root[: -len(suffix)]
+                changed = True
+                break
+    return f"{root}_box.pdf"
 
 
 def _time_save_path(save_path: Optional[str]) -> Optional[str]:
@@ -2993,7 +3444,7 @@ def _plot_errorbar(
     single_method: Optional[str] = None,
     show_legend: bool = True,
     title: Optional[str] = None,
-    line_alpha: float = 0.55,
+    line_alpha: float = 1.0,
 ) -> None:
     """
     Mean +/- std error bars per method (or one method if ``single_method`` set).
@@ -3009,9 +3460,8 @@ def _plot_errorbar(
     all_hi: List[np.ndarray] = []
     for i, m in enumerate(plot_methods):
         s = summary[m]
-        color = pal.get(m, method_color(m, i))
-        marker = METHOD_MARKERS.get(m, method_marker(m, i))
-        ls = METHOD_LINESTYLES.get(m, method_linestyle(m, i))
+        props = _method_line_kwargs(m, i, palette)
+        color = props["color"]
         mean = np.asarray(s["mean"], dtype=float)
         std = np.asarray(s["std"], dtype=float)
         mask = np.isfinite(mean)
@@ -3024,11 +3474,14 @@ def _plot_errorbar(
         yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
         label = method_legend(m) if show_legend else None
         ax.errorbar(
-            xm, ym, yerr=yerr, color=color, ls=ls, marker=marker,
-            lw=2.0, ms=6.0,
-            capsize=3, capthick=1.0, elinewidth=1.1,
-            alpha=line_alpha, mec="white", mew=0.8, mfc=color,
+            xm, ym, yerr=yerr,
+            lw=2.2, ms=6.5,
+            capsize=3.5, capthick=1.25, elinewidth=1.25,
             label=label, zorder=2,
+            **{k: props[k] for k in (
+                "color", "ls", "marker", "fillstyle",
+                "markerfacecolor", "markeredgecolor", "markeredgewidth",
+            )},
         )
     if log_x:
         ax.set_xscale("log")
@@ -3041,9 +3494,9 @@ def _plot_errorbar(
         )
     ax.grid(True, alpha=0.3, which="both")
     if title:
-        ax.set_title(title, fontsize=10, fontweight="bold")
+        ax.set_title(title, fontsize=_FS_AX_TITLE, fontweight="bold")
     if show_legend and not single_method:
-        ax.legend(framealpha=0.9, fontsize=8, ncol=2)
+        ax.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
 
 
 def _plot_error_time_layout(
@@ -3056,8 +3509,9 @@ def _plot_error_time_layout(
     log_y: bool,
     methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
-    line_alpha: float = 0.55,
+    line_alpha: float = 1.0,
     annotate_perm_switch_k: Optional[int] = None,
+    param_banner: Optional[str] = None,
 ) -> "plt.Figure":
     """2×1: error (mean ± std) on top, runtime below when available."""
     import matplotlib.pyplot as plt
@@ -3066,35 +3520,40 @@ def _plot_error_time_layout(
     x = np.asarray(sweep_values, dtype=float)
     if has_time:
         fig, (ax_err, ax_time) = plt.subplots(
-            2, 1, figsize=(10, 9.0),
+            2, 1, figsize=(10, 9.6),
             constrained_layout=True, sharex=True,
         )
     else:
-        fig, ax_err = plt.subplots(figsize=(10, 5.8), constrained_layout=True)
+        fig, ax_err = plt.subplots(figsize=(10, 6.2), constrained_layout=True)
         ax_time = None
+
+    err_methods = _error_plot_methods(methods)
+    time_methods = _time_plot_methods(methods, summary)
 
     _plot_errorbar(
         ax_err, x, summary,
-        log_y=log_y, log_x=log_x, methods=methods, palette=palette,
+        log_y=log_y, log_x=log_x, methods=err_methods, palette=palette,
         show_legend=True, line_alpha=line_alpha,
-        title="Total error (mean ± std over trials)",
+        title="Total error (mean ± std)",
     )
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
     if ax_time is not None:
         _plot_time(
-            ax_time, x, summary, methods=methods, palette=palette,
+            ax_time, x, summary, methods=time_methods, palette=palette,
             log_x=log_x, style="errorbar", line_alpha=line_alpha,
         )
         ax_time.set_xlabel(xlabel)
-        ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
+        ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
     else:
         ax_err.set_xlabel(xlabel)
 
-    fig.suptitle(title, fontsize=12, fontweight="bold")
+    _style_axes_fonts(ax_err)
+    if ax_time is not None:
+        _style_axes_fonts(ax_time)
+
     tick_ax = ax_time if ax_time is not None else ax_err
     _apply_exact_xticks(tick_ax, sweep_values, log_x=log_x)
     if ax_time is not None:
-        # sharex: keep top labels hidden but same locator
         _apply_exact_xticks(ax_err, sweep_values, log_x=log_x)
         plt.setp(ax_err.get_xticklabels(), visible=False)
     if annotate_perm_switch_k is not None:
@@ -3103,6 +3562,8 @@ def _plot_error_time_layout(
             fig, axes, sweep_values,
             brute_max_K=annotate_perm_switch_k, categorical=False,
         )
+    _apply_figure_title(fig, title)
+    _add_param_banner(fig, param_banner)
     return fig
 
 
@@ -3117,56 +3578,66 @@ def _plot_box_time_layout(
     methods: Tuple[str, ...],
     palette: Optional[Dict[str, str]] = None,
     annotate_perm_switch_k: Optional[int] = None,
+    param_banner: Optional[str] = None,
 ) -> "plt.Figure":
     """2×1 stacked boxplots: error on top, runtime below when available."""
     import matplotlib.pyplot as plt
 
     has_time = _has_timing(summary, methods)
     x = np.asarray(sweep_values, dtype=float)
-    populated = _populated_sweep_indices(summary, methods, len(x))
+    err_methods = _error_plot_methods(methods)
+    time_methods = _time_plot_methods(methods, summary)
+    populated = _populated_sweep_indices(summary, err_methods, len(x))
     n_pop = len(populated)
-    panel_w = max(7.0, min(11.0, 0.55 * max(n_pop, 1) + 4.0))
+    n_meth = max(len(err_methods), 1)
+    # Wider canvas: box widths scale with figure size; flier markers stay in
+    # points, so more inches reduces marker-vs-neighbour-box overlap.
+    panel_w = max(10.0, min(18.0, 1.05 * max(n_pop, 1) + 0.22 * n_meth + 5.0))
 
     if has_time:
         fig, (ax_err, ax_time) = plt.subplots(
-            2, 1, figsize=(panel_w, 9.0),
+            2, 1, figsize=(panel_w, 9.6),
             constrained_layout=True, sharex=True,
         )
     else:
-        fig, ax_err = plt.subplots(figsize=(panel_w, 5.2), constrained_layout=True)
+        fig, ax_err = plt.subplots(figsize=(panel_w, 5.6), constrained_layout=True)
         ax_time = None
 
     _plot_box(
         ax_err, x, summary, log_y=log_y, log_x=log_x,
-        methods=methods, palette=palette,
+        methods=err_methods, palette=palette,
     )
     if log_y:
         ax_err.set_yscale("log")
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-    ax_err.set_title(
-        "Error (whiskers = 1.5×IQR → min/max inliers; markers = Tukey outliers)",
-        fontsize=10, fontweight="bold",
-    )
-    ax_err.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
+    ax_err.set_title("Error (mean / IQR / Tukey outliers)", fontsize=_FS_AX_TITLE, fontweight="bold")
+    ax_err.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2, loc="best")
 
     if ax_time is not None:
-        time_view = _timing_summary_view(summary, methods)
+        time_view = _timing_summary_view(summary, time_methods)
         _plot_box(
             ax_time, x, time_view, log_y=True, log_x=log_x,
-            methods=methods, palette=palette,
+            methods=time_methods, palette=palette,
         )
         ax_time.set_yscale("log")
-        ax_time.set_ylabel("Fit time (s)")
+        ax_time.set_ylabel("Time (s)")
         ax_time.set_xlabel(xlabel)
-        ax_time.set_title(
-            "Runtime (whiskers = 1.5×IQR → min/max inliers; markers = Tukey outliers)",
-            fontsize=10, fontweight="bold",
-        )
-        ax_time.legend(framealpha=0.9, fontsize=8, ncol=2, loc="best")
+        ax_time.set_title("Runtime (fit; JPT = shared build)", fontsize=_FS_AX_TITLE, fontweight="bold")
+        ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2, loc="best")
     else:
         ax_err.set_xlabel(xlabel)
 
-    fig.suptitle(f"{title} — boxplots", fontsize=12, fontweight="bold")
+    _style_axes_fonts(ax_err)
+    if ax_time is not None:
+        _style_axes_fonts(ax_time)
+    # Preserve categorical box tick sizes (wider figures use more groups).
+    _fs_box = _FS_TICK_ROT if n_pop > 10 else _FS_TICK
+    for _ax in ((ax_err, ax_time) if ax_time is not None else (ax_err,)):
+        for label in _ax.get_xticklabels():
+            label.set_fontsize(_fs_box)
+        _ax.xaxis.label.set_size(_FS_AXIS_LABEL)
+        _ax.yaxis.label.set_size(_FS_AXIS_LABEL)
+
     if annotate_perm_switch_k is not None and populated:
         plotted = x[populated]
         axes = (ax_err, ax_time) if ax_time is not None else (ax_err,)
@@ -3174,6 +3645,8 @@ def _plot_box_time_layout(
             fig, axes, plotted,
             brute_max_K=annotate_perm_switch_k, categorical=True,
         )
+    _apply_figure_title(fig, title)
+    _add_param_banner(fig, param_banner)
     return fig
 
 
@@ -3190,10 +3663,12 @@ def plot_sweep(
     style: str = "errorbar",
     methods: Optional[Tuple[str, ...]] = None,
     palette: Optional[Dict[str, str]] = None,
-    line_alpha: float = 0.55,
+    line_alpha: float = 1.0,
     also_box: bool = True,
     annotate_perm_switch: bool = False,
     perm_brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K,
+    param_banner: Optional[str] = None,
+    meta: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """
     Sweep visualisation: error and runtime stacked (2×1).
@@ -3211,10 +3686,9 @@ def plot_sweep(
       - ``"both"``: same primary as ``"band"`` (no embedded box panel).
 
     When ``also_box=True`` and ``save_path`` is set, a companion
-    ``*_box.png`` is always written with the 2×1 stacked boxplot layout
-    (error on top, runtime below; unless the primary style is already
-    ``"box"``, in which case only one file is saved).  So ``"both"`` /
-    ``"band"`` / ``"errorbar"`` all write a separate box file by default.
+    ``*_box.pdf`` is always written with the 2×1 stacked
+    boxplot layout (error on top, runtime below; unless the primary style is
+    already ``"box"``, in which case only one file pair is saved).
     Box markers show Tukey outliers beyond 1.5×IQR whiskers only.
 
     If ``annotate_perm_switch`` is True, draw a vertical cutoff and footnote
@@ -3245,14 +3719,11 @@ def plot_sweep(
             palette = build_spread_lambda_palette(methods)
 
     has_time = _has_timing(summary, methods)
+    if param_banner is None and meta is not None:
+        param_banner = format_param_banner(meta)
 
     def _save(fig, path: Optional[str]) -> None:
-        if path:
-            fig.savefig(path, dpi=150, bbox_inches="tight")
-            print(f"  Saved {path}")
-        if show:
-            plt.show()
-        plt.close(fig)
+        _save_figure(fig, path, show=show)
 
     if style == "errorbar":
         fig = _plot_error_time_layout(
@@ -3260,6 +3731,7 @@ def plot_sweep(
             xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
             methods=methods, palette=palette, line_alpha=line_alpha,
             annotate_perm_switch_k=perm_k,
+            param_banner=param_banner,
         )
         _save(fig, save_path)
     elif style == "box":
@@ -3268,16 +3740,17 @@ def plot_sweep(
             xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
             methods=methods, palette=palette,
             annotate_perm_switch_k=perm_k,
+            param_banner=param_banner,
         )
         _save(fig, save_path)
-    else:  # band or both — primary is band only; box goes to *_box.png
+    else:  # band or both — primary is band only; box goes to *_box.pdf
         if has_time:
-            fig = plt.figure(figsize=(10, 8.4))
+            fig = plt.figure(figsize=(10, 8.6))
             gs = fig.add_gridspec(2, 1, height_ratios=[2, 1], hspace=0.28)
             ax = fig.add_subplot(gs[0])
             ax_time = fig.add_subplot(gs[1], sharex=ax)
         else:
-            fig, ax = plt.subplots(figsize=(10, 6.2))
+            fig, ax = plt.subplots(figsize=(10, 6.4))
             ax_time = None
         _plot_band(ax, x, summary, log_y=log_y, methods=methods, palette=palette)
         if log_x:
@@ -3286,8 +3759,8 @@ def plot_sweep(
             ax.set_yscale("log")
         ax.set_xlabel("" if ax_time is not None else xlabel)
         ax.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-        ax.set_title(title, fontsize=11, fontweight="bold")
-        ax.legend(framealpha=0.9, fontsize=8, ncol=2)
+        ax.set_title(title, fontsize=_FS_AX_TITLE_LG, fontweight="bold")
+        ax.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
         ax.grid(True, alpha=0.3, which="both")
         if ax_time is not None:
             _plot_time(
@@ -3296,8 +3769,11 @@ def plot_sweep(
                 line_alpha=line_alpha,
             )
             ax_time.set_xlabel(xlabel)
-            ax_time.legend(framealpha=0.9, fontsize=8, ncol=2)
+            ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
             plt.setp(ax.get_xticklabels(), visible=False)
+        _style_axes_fonts(ax)
+        if ax_time is not None:
+            _style_axes_fonts(ax_time)
         tick_ax = ax_time if ax_time is not None else ax
         _apply_exact_xticks(tick_ax, sweep_values, log_x=log_x)
         if ax_time is not None:
@@ -3309,6 +3785,7 @@ def plot_sweep(
                 fig, axes, sweep_values,
                 brute_max_K=perm_k, categorical=False,
             )
+        _add_param_banner(fig, param_banner)
         plt.tight_layout()
         _save(fig, save_path)
 
@@ -3320,6 +3797,7 @@ def plot_sweep(
             xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
             methods=methods, palette=palette,
             annotate_perm_switch_k=perm_k,
+            param_banner=param_banner,
         )
         _save(fig_b, box_path)
 
@@ -3393,7 +3871,7 @@ def run_structured_alpha_lambda_grid(
             errs: List[float] = []
             for t in range(n_trials):
                 seed = seed_base + ai * 10_000 + li * 100 + t
-                hmm, jpts, _data = make_problem(
+                hmm, jpts, _data, _jpt = make_problem(
                     K=K, D=D, N=N, m=m,
                     epsilon=epsilon, emission_spread=emission_spread,
                     seed=seed,
@@ -3508,7 +3986,7 @@ def plot_alpha_lambda_heatmap(
 
     ax.set_xlabel(r"Coupled-CPD α  (A/C structure weight)")
     ax.set_ylabel(r"$\lambda_T$  (T shrinkage toward $I_K$)")
-    ax.set_title(title, fontsize=11, fontweight="bold")
+    ax.set_title(title, fontsize=_FS_AX_TITLE_LG, fontweight="bold")
 
     plt.tight_layout()
     if save_path:

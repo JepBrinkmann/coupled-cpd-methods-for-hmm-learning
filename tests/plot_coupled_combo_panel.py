@@ -1,8 +1,14 @@
-"""Build fit×coupling error/time tables and heatmaps from combo benchmark txt."""
+"""Build fit×coupling error/time tables and heatmaps from combo benchmark txt/json.
+
+Default panel shows competitive taxonomy fits/couplings **plus** demoted
+experimental blocks (unnumbered labels). Pass ``--competitive-only`` to
+hide experimental columns/rows.
+"""
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import runpy
@@ -18,6 +24,7 @@ from matplotlib.colors import LogNorm
 runpy.run_path(os.path.join(os.path.dirname(__file__), "_bootstrap.py"))
 
 from hmm_lib.solvers.coupled.registry import (
+    COUPLING_BLOCK_EXPERIMENTAL,
     COUPLING_BLOCK_ORDER,
     FIT_BLOCK_EXPERIMENTAL,
     FIT_BLOCK_ORDER,
@@ -25,13 +32,14 @@ from hmm_lib.solvers.coupled.registry import (
 
 FIT_LABELS = {
     "cpd_als": "1 als",
-    "cpd_als_delay": "2 delayed",
-    "bcd": "3 bcd",
-    "hybrid": "4 struct",
-    "joint": "5 joint",
-    "cpd_als_extrap": "6 extrap",
-    "cpd_cyclic": "cyclic",
-    "form2_mm": "form2_mm",
+    "hybrid": "2 struct",
+    "cpd_als_extrap": "3 extrap",
+    "cpd_als_delay": "delayed (exp)",
+    "bcd": "bcd (exp)",
+    "joint": "joint (exp)",
+    "moment_em": "moment_em (exp)",
+    "cpd_cyclic": "cyclic (exp)",
+    "form2_mm": "form2_mm (exp)",
 }
 COUP_LABELS = {
     "soft_probe": "a soft",
@@ -41,9 +49,11 @@ COUP_LABELS = {
     "manifold_pg": "e manifold",
     "combined_form2": "f form2",
     "probe_consensus": "g consensus",
+    "perm_joint": "h perm_joint",
+    "soft_perm": "soft_perm (exp)",
+    "struct_T": "struct_T (exp)",
+    "em_bridge": "em_bridge (exp)",
 }
-
-FIT_DISPLAY_ORDER = FIT_BLOCK_ORDER + FIT_BLOCK_EXPERIMENTAL
 
 _ROW_RE = re.compile(
     r"^(?P<fit>\w+)\+(?P<coup>\w+)\s+"
@@ -56,6 +66,23 @@ _ROW_RE = re.compile(
 def parse_summary(paths: List[Path]) -> Dict[Tuple[str, str], Tuple[float, float, float, float]]:
     data: Dict[Tuple[str, str], Tuple[float, float, float, float]] = {}
     for path in paths:
+        if path.suffix.lower() == ".json":
+            blob = json.loads(path.read_text(encoding="utf-8"))
+            for name, cell in blob.get("results", {}).items():
+                if "+" not in name:
+                    continue
+                fit, coup = name.split("+", 1)
+                errs = cell.get("err") or []
+                times = cell.get("time") or []
+                if not errs:
+                    continue
+                data[(fit, coup)] = (
+                    float(np.mean(errs)),
+                    float(np.std(errs)),
+                    float(np.mean(times)),
+                    float(np.std(times)),
+                )
+            continue
         for m in _ROW_RE.finditer(path.read_text(encoding="utf-8")):
             data[(m["fit"], m["coup"])] = (
                 float(m["em"]),
@@ -135,9 +162,8 @@ def plot_heatmaps(
         [[f"{v:.2f}" if np.isfinite(v) else "" for v in row] for row in tim]
     )
 
-    # Height scales with row count so y-tick labels never stack on each other.
     fig_h = max(7.0, 1.05 * n_rows + 2.8)
-    fig_w = max(14.0, 1.4 * n_cols + 6.0)
+    fig_w = max(12.0, 1.6 * n_cols + 6.0)
     fig, axes = plt.subplots(
         1, 2, figsize=(fig_w, fig_h),
         constrained_layout=True,
@@ -175,7 +201,7 @@ def plot_heatmaps(
         annot=annot_tim,
         fmt="",
         xticklabels=fit_labels,
-        yticklabels=False,  # shared row order; avoid duplicate cramped labels
+        yticklabels=False,
         cmap="Blues",
         cbar_kws={"label": "time [s]", "shrink": 0.85},
         linewidths=0.4,
@@ -197,12 +223,12 @@ def main() -> int:
     p.add_argument(
         "inputs",
         nargs="*",
-        default=["tests/output/analysis/coupled_combo_mild.txt"],
-        help="One or more benchmark summary txt files to merge.",
+        default=["tests/output/data/analysis/coupled_combo_mild.json"],
+        help="Benchmark JSON and/or summary txt files to merge.",
     )
     p.add_argument(
         "--output-dir",
-        default="tests/output/analysis",
+        default="tests/output/plots/analysis",
         help="Directory for tables and heatmaps.",
     )
     p.add_argument(
@@ -210,15 +236,30 @@ def main() -> int:
         default="coupled_combo_mild",
         help="Filename prefix for tables/heatmaps (default: coupled_combo_mild).",
     )
+    p.add_argument(
+        "--competitive-only",
+        action="store_true",
+        help="Omit demoted/experimental fit and coupling blocks.",
+    )
     args = p.parse_args()
 
     paths = [Path(x) for x in args.inputs]
+    if len(paths) == 1 and not paths[0].exists():
+        alt = Path("tests/output/data/analysis/coupled_combo_mild.txt")
+        if alt.exists():
+            paths = [alt]
     data = parse_summary(paths)
 
-    fits = [f for f in FIT_DISPLAY_ORDER if any((f, c) in data for c in COUPLING_BLOCK_ORDER)]
+    fit_order = list(FIT_BLOCK_ORDER) + list(FIT_BLOCK_EXPERIMENTAL)
+    coup_order = list(COUPLING_BLOCK_ORDER) + list(COUPLING_BLOCK_EXPERIMENTAL)
+    if args.competitive_only:
+        fit_order = list(FIT_BLOCK_ORDER)
+        coup_order = list(COUPLING_BLOCK_ORDER)
+
+    fits = [f for f in fit_order if any((f, c) in data for c in coup_order)]
     couplings = [
-        c for c in COUPLING_BLOCK_ORDER
-        if any((f, c) in data for f in FIT_DISPLAY_ORDER)
+        c for c in coup_order
+        if any((f, c) in data for f in fit_order)
     ]
     err, err_std, tim, tim_std = build_matrices(data, fits, couplings)
 
@@ -236,7 +277,22 @@ def main() -> int:
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     prefix = args.prefix
-    meta_line = paths[0].read_text(encoding="utf-8").splitlines()[0] if paths else ""
+    meta_line = ""
+    for path in paths:
+        if path.suffix.lower() == ".json" and path.exists():
+            meta = json.loads(path.read_text(encoding="utf-8")).get("meta", {})
+            if meta:
+                meta_line = (
+                    f"K={meta.get('K')} D={meta.get('D')} N={meta.get('N')} "
+                    f"m={meta.get('m')} eps={meta.get('epsilon')} "
+                    f"spread={meta.get('emission_spread')} "
+                    f"max_iter={meta.get('max_iter')} runs={meta.get('runs')} "
+                    f"align_reference={meta.get('align_reference', 'prev_T')}"
+                )
+                break
+        if path.suffix.lower() == ".txt" and path.exists():
+            meta_line = path.read_text(encoding="utf-8").splitlines()[0]
+            break
     tables = out_dir / f"{prefix}_tables.txt"
     tables.write_text(
         (meta_line + "\n\n" if meta_line else "") + err_txt + "\n" + time_txt,

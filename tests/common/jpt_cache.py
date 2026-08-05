@@ -1,6 +1,6 @@
 """Disk cache for HMM + empirical JPTs (optional raw sequences).
 
-Layout (default root ``tests/output/jpt_cache``)::
+Layout (default root ``tests/output/data/jpt_cache``)::
 
     K{K}_D{D}_N{N}_eps{ε}_spread{s}/
         m{m}_seed{seed}.npz
@@ -37,8 +37,12 @@ import numpy as np
 
 from hmm_lib.core.hmm import HMM
 
-# Repo-relative default; resolved against CWD when relative.
-DEFAULT_JPT_CACHE_DIR = Path("tests/output/jpt_cache")
+def _default_jpt_cache_dir() -> Path:
+    """Absolute ``tests/output/data/jpt_cache`` (independent of CWD)."""
+    return Path(__file__).resolve().parents[1] / "output" / "data" / "jpt_cache"
+
+
+DEFAULT_JPT_CACHE_DIR = _default_jpt_cache_dir()
 
 
 def _fmt_float(x: float) -> str:

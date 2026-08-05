@@ -1,38 +1,28 @@
 #!/usr/bin/env bash
-# Overnight batch: large-run recipes from tests/sweeps/*.py
+# Overnight batch: promising-panel axis sweeps (tests/sweeps/*.py)
 #
-# Target wall time: ~10–14 h full run with defaults (RUNS=20, m=250k).
-# Split across two sessions with --phase 1 / --phase 2 (~half each).
+# Panel (default): Uncoupled, 1a, 1b, 1h, 2b, 2h, 3b, 3h + optional BW.
+# Set: export THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h
 #
 # Usage (from repo root)::
 #
 #   bash tests/run_overnight.sh --list
-#   bash tests/run_overnight.sh --phase 1          # first half (~today)
-#   bash tests/run_overnight.sh --phase 2          # second half (~tomorrow)
-#   bash tests/run_overnight.sh --only noise,states
-#   bash tests/run_overnight.sh                   # everything
-#   nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
+#   bash tests/run_overnight.sh --phase 1
+#   bash tests/run_overnight.sh --only states,emission_spread
+#   nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/weekend.log 2>&1 &
 #
-# Environment overrides (also accepted as flags where noted):
-#   PHASE=1|2            same as --phase
-#   ONLY=a,b,c           same as --only (job ids; see --list)
-#   RUNS=20              trials per sweep point (extend later with --resume)
-#   M=1000000            fixed sample size (not swept)
-#   MAX_ITER=1000        CP max iterations
-#   EPSILON=0.1          Dirichlet prior strength
-#   EMISSION_SPREAD=2.0  fixed spread (omit on spread-axis sweeps)
-#   PYTHON=...           interpreter (default: .venv/bin/python)
-#   SKIP_CHANNELS=1      skip channels even if selected
-#   SKIP_SAMPLES=1       skip samples even if selected
-#   SKIP_ALPHA_LAMBDA=1  skip α×λ heatmap even if selected
-#   SKIP_NOISE=1         skip noise even if selected
-#   INCLUDE_BW=1         also fit BW_multistream on every trial (default on)
-#   BW_MAX_ITER=100      EM iters for BW
-#   BW_MAX_SAMPLES=500000  cap BW sequence length (full m is very slow)
+# Environment overrides:
+#   THESIS_CP_METHODS   method panel (see above)
+#   RUNS=20             trials per grid point (CP methods; resume to add more)
+#   M=1000000           default sample size (not swept on samples axis)
+#   INCLUDE_BW=1        fit BW_multistream (default on)
+#   BW_RUNS=3           only first N trials per point run BW (resume to extend)
+#   BW_MAX_SAMPLES=500000
+#   BW_MAX_TRIAL_SEC=300  skip BW for m >= threshold once a BW trial exceeds this
+#   SKIP_LEGACY_BCD=1   skip experimental BCD λ sweeps (default 1)
+#   SKIP_SCALED=1       skip *_scaled companion sweeps (default 0)
 #
-# Every 1-D step passes --resume so a crash (or a later --runs bump) can
-# continue from tests/output/sweeps/*.json.  Default batch: m=1e6, 10 runs,
-# 20 grid points.  Re-run with RUNS=20 --resume to append another 10 trials.
+# Every step uses --resume; stop anytime and restart later.
 
 set -euo pipefail
 
@@ -45,18 +35,12 @@ Usage: bash tests/run_overnight.sh [options]
 
 Options:
   --phase 1|2     Run only that half of the batch (see --list).
-  --only IDS      Comma-separated job ids (e.g. noise,states,samples).
-  --list          Print jobs, phases, and exit.
+  --only IDS      Comma-separated job ids.
+  --list          Print jobs and exit.
   -h, --help      Show this help.
 
-Env: PHASE, ONLY, RUNS, M, MAX_ITER, EPSILON, EMISSION_SPREAD, PYTHON,
-     SKIP_CHANNELS, SKIP_SAMPLES, SKIP_ALPHA_LAMBDA, SKIP_NOISE,
-     INCLUDE_BW, BW_MAX_ITER, BW_MAX_SAMPLES.
-
-Examples:
-  bash tests/run_overnight.sh --phase 1
-  bash tests/run_overnight.sh --phase 2
-  ONLY=noise,emission_spread bash tests/run_overnight.sh
+Env: THESIS_CP_METHODS, RUNS, M, INCLUDE_BW, BW_RUNS, BW_MAX_SAMPLES,
+     BW_MAX_TRIAL_SEC, SKIP_SCALED, SKIP_LEGACY_BCD, SKIP_* (see script header).
 EOF
 }
 
@@ -105,39 +89,51 @@ if [[ -z "${PYTHON:-}" ]]; then
   fi
 fi
 
+# --- Promising panel (combo stability 2026-08-05) -------------------------
+export THESIS_CP_METHODS="${THESIS_CP_METHODS:-Uncoupled,1a,1b,1h,2b,2h,3b,3h}"
+
 RUNS="${RUNS:-20}"
 M="${M:-1000000}"
 MAX_ITER="${MAX_ITER:-1000}"
 EPSILON="${EPSILON:-0.1}"
 EMISSION_SPREAD="${EMISSION_SPREAD:-2.0}"
-# BW multistream baseline: on by default for overnight comparisons.
+
 INCLUDE_BW="${INCLUDE_BW:-1}"
 BW_MAX_ITER="${BW_MAX_ITER:-100}"
 BW_MAX_SAMPLES="${BW_MAX_SAMPLES:-500000}"
+BW_RUNS="${BW_RUNS:-3}"
+BW_MAX_TRIAL_SEC="${BW_MAX_TRIAL_SEC:-300}"
+SKIP_SCALED="${SKIP_SCALED:-0}"
+SKIP_LEGACY_BCD="${SKIP_LEGACY_BCD:-1}"
 
 BW_ARGS=()
 if [[ "$INCLUDE_BW" == "1" ]]; then
-  BW_ARGS=(--include-bw --bw-max-iter "$BW_MAX_ITER")
+  BW_ARGS=(--include-bw --bw-max-iter "$BW_MAX_ITER" --bw-runs "$BW_RUNS")
   if [[ -n "$BW_MAX_SAMPLES" && "$BW_MAX_SAMPLES" != "0" ]]; then
     BW_ARGS+=(--bw-max-samples "$BW_MAX_SAMPLES")
+  fi
+  if [[ -n "$BW_MAX_TRIAL_SEC" && "$BW_MAX_TRIAL_SEC" != "0" ]]; then
+    BW_ARGS+=(--bw-max-trial-sec "$BW_MAX_TRIAL_SEC")
   fi
 fi
 
 # Job registry: id|phase|description
-# Phase 1 ≈ lighter/medium axis sweeps; phase 2 ≈ heavy + multi-curve jobs.
 JOBS=(
-  "states|1|K = 2..9"
-  "emissions|1|D log-ish grid 10..150"
+  "states|1|K=2..9 isolated (D=30 fixed — overlap at high K)"
+  "states_scaled|1|K=2..9 with D≥5K and m scaled"
+  "emissions|1|D=10..150 isolated (m fixed — sparse JPT at high D)"
+  "emissions_scaled|1|D=10..150 with m∝D³"
   "epsilon|1|ε log grid"
   "emission_spread|1|spread 0.5..2.5"
-  "noise|1|σ_n²/σ_sig² ∈ [0,5]"
-  "lambda_T|1|PINV_BCD λ_T grid"
+  "noise|1|σ_n²/σ_sig² ∈ [0,5] isolated"
+  "noise_scaled|1|σ_n²/σ_sig² with m∝(1+ratio)"
+  "lambda_T|1|legacy PINV_BCD λ_T (SKIP_LEGACY_BCD)"
   "samples|2|m log grid to 1e7"
   "channels|2|N log grid to 200"
-  "hard_variants|2|BCD variants vs spread"
-  "spread_lambda|2|PINV_BCD λ_T curves vs spread"
-  "spread_lambda_structured|2|Structured_BCD λ_T curves vs spread"
-  "alpha_lambda_structured|2|Structured α×λ heatmap"
+  "hard_variants|2|legacy BCD variants (SKIP_LEGACY_BCD)"
+  "spread_lambda|2|legacy PINV λ curves (SKIP_LEGACY_BCD)"
+  "spread_lambda_structured|2|legacy Structured λ (SKIP_LEGACY_BCD)"
+  "alpha_lambda_structured|2|Structured α×λ heatmap (SKIP_LEGACY_BCD)"
 )
 
 job_field() {
@@ -183,8 +179,14 @@ should_run() {
     samples)
       [[ "${SKIP_SAMPLES:-0}" == "1" ]] && return 1
       ;;
-    noise)
+    noise|noise_scaled)
       [[ "${SKIP_NOISE:-0}" == "1" ]] && return 1
+      ;;
+    states_scaled|emissions_scaled|noise_scaled)
+      [[ "$SKIP_SCALED" == "1" ]] && return 1
+      ;;
+    lambda_T|hard_variants|spread_lambda|spread_lambda_structured|alpha_lambda_structured)
+      [[ "$SKIP_LEGACY_BCD" == "1" ]] && return 1
       ;;
     alpha_lambda_structured)
       [[ "${SKIP_ALPHA_LAMBDA:-0}" == "1" ]] && return 1
@@ -208,22 +210,24 @@ if [[ "$LIST_ONLY" == "1" ]]; then
     printf "  %s %-28s  phase=%s  %s\n" "$mark" "$id" "$ph" "$desc"
   done
   echo ""
-  echo "* = would run with current PHASE/ONLY/SKIP_* filters"
-  echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}"
+  echo "* = would run with current filters"
+  echo "THESIS_CP_METHODS=$THESIS_CP_METHODS"
+  echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}  SKIP_SCALED=$SKIP_SCALED  SKIP_LEGACY_BCD=$SKIP_LEGACY_BCD"
   exit 0
 fi
 
 STAMP="$(date +%Y%m%d_%H%M%S)"
-OUT_DIR="$ROOT/tests/output/overnight"
+OUT_DIR="$ROOT/tests/output/data/overnight"
 PHASE_TAG=""
 [[ -n "$PHASE" ]] && PHASE_TAG="_phase${PHASE}"
 [[ -n "$ONLY" ]] && PHASE_TAG="${PHASE_TAG}_only"
 LOG="$OUT_DIR/run_${STAMP}${PHASE_TAG}.log"
-mkdir -p "$OUT_DIR" "$ROOT/tests/output/sweeps"
+mkdir -p "$OUT_DIR" \
+  "$ROOT/tests/output/data/sweeps" \
+  "$ROOT/tests/output/plots/sweeps" \
+  "$ROOT/tests/output/data/jpt_cache"
 
 export PYTHONUNBUFFERED=1
-# Cap BLAS/OpenMP threads — 16-way OpenBLAS temporary buffers were OOM-killing
-# the machine (~13GB RSS) and taking Cursor down with them.
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-4}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
@@ -246,37 +250,51 @@ maybe_step() {
   local phase="$2"
   local title="$3"
   shift 3
-  if should_run "$id" "$phase"; then
-    step "$title" "$@"
-  else
-    echo "[skip] $id (filtered out by PHASE/ONLY/SKIP_*)"
+  if ! should_run "$id" "$phase"; then
+    echo "[skip] $id (filtered)"
+    return 0
   fi
+  step "$title" "$@"
 }
 
-# Redirect after --list handling so --list stays clean on the terminal.
 exec > >(tee -a "$LOG") 2>&1
 
 echo "Overnight run started: $(date)"
 echo "Repo: $ROOT"
 echo "Python: $PYTHON"
 echo "Log:  $LOG"
-echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}"
+echo "THESIS_CP_METHODS=$THESIS_CP_METHODS"
 echo "RUNS=$RUNS  M=$M  MAX_ITER=$MAX_ITER  EPSILON=$EPSILON  EMISSION_SPREAD=$EMISSION_SPREAD"
-echo "INCLUDE_BW=$INCLUDE_BW  BW_MAX_ITER=$BW_MAX_ITER  BW_MAX_SAMPLES=$BW_MAX_SAMPLES"
-echo "Est. full batch: ~12–18 h at m=1e6 / 10 runs; one phase: ~6–9 h (+BW overhead)"
+echo "INCLUDE_BW=$INCLUDE_BW  BW_RUNS=$BW_RUNS  BW_MAX_SAMPLES=$BW_MAX_SAMPLES  BW_MAX_TRIAL_SEC=$BW_MAX_TRIAL_SEC"
+echo "SKIP_SCALED=$SKIP_SCALED  SKIP_LEGACY_BCD=$SKIP_LEGACY_BCD"
+echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}"
 
-# --- Phase 1: standard axis sweeps ------------------------------------------
+# --- Phase 1 ----------------------------------------------------------------
 
-maybe_step states 1 "sweep_states" \
+maybe_step states 1 "sweep_states (isolated)" \
   "$PYTHON" -m tests.sweeps.sweep_states \
     --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step emissions 1 "sweep_emissions" \
+maybe_step states_scaled 1 "sweep_states (scaled D,m companions)" \
+  "$PYTHON" -m tests.sweeps.sweep_states \
+    --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --companion-scaling scaled \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step emissions 1 "sweep_emissions (isolated)" \
   "$PYTHON" -m tests.sweeps.sweep_emissions \
     --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step emissions_scaled 1 "sweep_emissions (scaled m∝D³)" \
+  "$PYTHON" -m tests.sweeps.sweep_emissions \
+    --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --companion-scaling scaled \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step epsilon 1 "sweep_epsilon" \
@@ -290,18 +308,24 @@ maybe_step emission_spread 1 "sweep_emission_spread" \
     --spread-min 0.5 --spread-max 2.5 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step noise 1 "sweep_noise" \
+maybe_step noise 1 "sweep_noise (isolated)" \
   "$PYTHON" -m tests.sweeps.sweep_noise \
     --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step lambda_T 1 "sweep_lambda_T" \
+maybe_step noise_scaled 1 "sweep_noise (scaled m)" \
+  "$PYTHON" -m tests.sweeps.sweep_noise \
+    --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --companion-scaling scaled \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step lambda_T 1 "sweep_lambda_T (legacy BCD)" \
   "$PYTHON" -m tests.sweeps.sweep_lambda_T \
     --lambda-min 1e-4 --lambda-max 1.0 --num-points 20 --runs "$RUNS" \
     --emission-spread "$EMISSION_SPREAD" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-# --- Phase 2: heavy + multi-curve / 2-D -------------------------------------
+# --- Phase 2 ----------------------------------------------------------------
 
 maybe_step samples 2 "sweep_samples (m up to 1e7)" \
   "$PYTHON" -m tests.sweeps.sweep_samples \
@@ -315,25 +339,24 @@ maybe_step channels 2 "sweep_channels (N up to 200)" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step hard_variants 2 "sweep_hard_variants" \
+maybe_step hard_variants 2 "sweep_hard_variants (legacy)" \
   "$PYTHON" -m tests.sweeps.sweep_hard_variants \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" \
     --m "$M" --epsilon "$EPSILON" --max-iter "$MAX_ITER" --lambda-T 0.1 \
     --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step spread_lambda 2 "sweep_spread_lambda (PINV_BCD λ_T curves)" \
+maybe_step spread_lambda 2 "sweep_spread_lambda (legacy)" \
   "$PYTHON" -m tests.sweeps.sweep_spread_lambda \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step spread_lambda_structured 2 \
-  "sweep_spread_lambda_structured (Structured_BCD λ_T curves)" \
+  "sweep_spread_lambda_structured (legacy)" \
   "$PYTHON" -m tests.sweeps.sweep_spread_lambda_structured \
     --spread-min 0.8 --spread-max 1.6 --num-points 12 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-# α×λ heatmap is Structured-only (no --include-bw CLI).
-maybe_step alpha_lambda_structured 2 "sweep_alpha_lambda_structured (α×λ heatmap)" \
+maybe_step alpha_lambda_structured 2 "sweep_alpha_lambda_structured" \
   "$PYTHON" -m tests.sweeps.sweep_alpha_lambda_structured \
     --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
@@ -343,5 +366,5 @@ echo ""
 echo "================================================================"
 echo "Overnight run finished: $(date)"
 echo "Log: $LOG"
-echo "Figures / JSON: tests/output/sweeps/"
+echo "JSON / fits: tests/output/data/sweeps/   figures: tests/output/plots/sweeps/"
 echo "================================================================"

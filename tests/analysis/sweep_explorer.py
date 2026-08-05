@@ -12,7 +12,7 @@ Launch::
 
 Optional::
 
-    SWEEP_OUTPUT=tests/output/sweeps .venv/bin/streamlit run tests/analysis/sweep_explorer.py
+    SWEEP_OUTPUT=tests/output/data/sweeps .venv/bin/streamlit run tests/analysis/sweep_explorer.py
 """
 
 from __future__ import annotations

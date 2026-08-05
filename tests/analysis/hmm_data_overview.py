@@ -39,7 +39,7 @@ from hmm_lib.utils.emissions.continuous import (
 from hmm_lib.utils.plot.figures import plot_hmm_data_overview
 
 from tests.analysis.jpt_vs_samples import sample_states
-from tests.common.sweep_common import configure_matplotlib, default_output_dir
+from tests.common.sweep_common import configure_matplotlib, default_plot_dir, default_output_dir
 
 
 def window_with_n_transitions(
@@ -120,7 +120,7 @@ def build_overview(args: argparse.Namespace):
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("analysis")
+    out_dir = args.output_dir or default_plot_dir("analysis")
     os.makedirs(out_dir, exist_ok=True)
     save_path = os.path.join(out_dir, "hmm_data_overview.png")
 

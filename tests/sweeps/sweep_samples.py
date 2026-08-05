@@ -32,7 +32,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 
 from tests.common.sweep_common import (
     SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
-    configure_matplotlib, default_output_dir, resolve_sweep_values,
+    configure_matplotlib, default_data_dir, default_plot_dir, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
     add_bw_cli_args, bw_kwargs_from_args,
     add_jpt_cache_cli_args, jpt_cache_kwargs_from_args,
@@ -68,7 +68,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
                    default="errorbar",
                    help="errorbar = mean±std, all methods + per-method panels (default); "
-                        "band = median + 10-90 band; box = box plots; both = band primary + companion *_box.png.")
+                        "band = median + 10-90 band; box = box plots; both = band primary + companion *_box.pdf.")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
@@ -82,7 +82,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("sweeps")
+    data_dir = args.output_dir or default_data_dir("sweeps")
+    plot_dir = default_plot_dir("sweeps")
+    out_dir = data_dir  # JSON / fits; figures use plot_dir
     os.makedirs(out_dir, exist_ok=True)
     results_path = resolve_results_json(args, out_dir, "sweep_samples.json")
 
@@ -95,7 +97,7 @@ def main() -> None:
                 values, summary,
                 xlabel=plot.get("xlabel", "sweep value"),
                 title=plot.get("title", payload.get("sweep_name", "sweep")),
-                save_path=plot.get("save_path") or results_path.replace(".json", ".png"),
+                save_path=plot.get("save_path") or results_path.replace(".json", ".pdf"),
                 log_x=bool(plot.get("log_x", False)),
                 log_y=bool(plot.get("log_y", True)),
                 style=args.plot_style,
@@ -120,9 +122,8 @@ def main() -> None:
           f"spread={args.emission_spread}, n_trials={args.n_trials})")
     plot_cfg = dict(
         xlabel="Number of HMM samples  m",
-        title=(f"HMM reconstruction error vs m  "
-               f"(K={args.K}, D={args.D}, N={args.N}, runs={args.n_trials})"),
-        save_path=os.path.join(out_dir, "sweep_samples.png"),
+        title="HMM reconstruction error vs m",
+        save_path=os.path.join(plot_dir, "sweep_samples.pdf"),
         log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )

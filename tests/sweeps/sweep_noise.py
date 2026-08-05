@@ -20,10 +20,10 @@ Sweep axis: ``σ_n² / σ_sig²`` from 0 to 5 (default 20 linear points), i.e.
 noise variance up to 5× the clean signal variance.
 
 Results are checkpointed to JSON after every trial (``--results-json``,
-default ``tests/output/sweeps/sweep_noise.json``).  Use ``--resume`` after a
+default ``tests/output/data/sweeps/sweep_noise.json``).  Use ``--resume`` after a
 crash, or replot without refitting::
 
-    python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
+    python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json
 
 Usage::
 
@@ -31,7 +31,7 @@ Usage::
     python -m tests.sweeps.sweep_noise --num-points 20 --runs 10 --m 1000000
     python -m tests.sweeps.sweep_noise --include-bw --bw-runs 2 --runs 10
     python -m tests.sweeps.sweep_noise --resume
-    python -m tests.sweeps.sweep_noise --replot-from tests/output/sweeps/sweep_noise.json
+    python -m tests.sweeps.sweep_noise --replot-from tests/output/data/sweeps/sweep_noise.json
 """
 
 from __future__ import annotations
@@ -62,18 +62,21 @@ from hmm_lib.utils.emissions.continuous import (
 from tests.analysis.jpt_vs_samples import sample_states
 from tests.common.sweep_common import (
     SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
-    CP_METHODS,
     active_cp_methods,
     add_bw_cli_args,
+    add_companion_scaling_cli,
     add_results_cli_args,
     aggregate_sweep,
     bw_kwargs_from_args,
+    companion_scaling_kwargs_from_args,
+    BwTrialPolicy,
+    BW_METHOD,
     configure_matplotlib,
-    default_output_dir,
+    default_data_dir, default_plot_dir, default_output_dir,
     fits_dir_for_results_json,
     load_sweep_results,
     plot_sweep,
-        print_sweep_table,
+    print_sweep_table,
     quiet_nested_tqdm,
     resolve_results_json,
     resolve_sweep_values,
@@ -87,6 +90,7 @@ from tests.common.sweep_common import (
     _log_trial_line,
     _trial_already_done,
 )
+from tests.common.sweep_scaling import companion_overrides
 
 
 def parse_args() -> argparse.Namespace:
@@ -124,6 +128,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-progress", action="store_true")
     p.add_argument("--output-dir", type=str, default=None)
     add_bw_cli_args(p)
+    add_companion_scaling_cli(p)
     add_results_cli_args(p)
     return p.parse_args()
 
@@ -206,6 +211,8 @@ def run_noise_sweep(
     bw_max_iter: int = 100,
     bw_max_samples: Optional[int] = None,
     bw_runs: Optional[int] = None,
+    bw_max_trial_sec: Optional[float] = 300.0,
+    companion_scaling: str = "none",
     results_path: Optional[str] = None,
     resume: bool = False,
     meta: Optional[dict] = None,
@@ -244,17 +251,29 @@ def run_noise_sweep(
     meta_out["bw_max_iter"] = int(bw_max_iter)
     if bw_max_samples is not None:
         meta_out["bw_max_samples"] = int(bw_max_samples)
+    meta_out["companion_scaling"] = str(companion_scaling)
+    bw_policy = BwTrialPolicy.from_meta(
+        include_bw, bw_runs_eff, meta_out, max_trial_sec=bw_max_trial_sec,
+    )
+    meta_out.update(bw_policy.meta_updates())
+
+    base_problem = {
+        "K": K, "D": D, "N": N, "m": m,
+        "epsilon": epsilon, "signal_std": signal_std,
+    }
 
     if include_bw:
         noise_stds_list = list(meta_out.get("noise_stds") or [])
 
-        def _noise_problem_cfg(_i: int, _ratio: float) -> dict:
-            return dict(
-                K=K, D=D, N=N, m=m,
-                epsilon=epsilon,
-                signal_std=signal_std,
-                noise_std=float(noise_stds_list[_i]) if _i < len(noise_stds_list) else 0.0,
+        def _noise_problem_cfg(_i: int, ratio: float) -> dict:
+            cfg = dict(base_problem)
+            cfg["noise_std"] = float(noise_stds_list[_i]) if _i < len(noise_stds_list) else 0.0
+            cfg.update(
+                companion_overrides(
+                    "var_ratio", ratio, base_problem, profile=companion_scaling,
+                )
             )
+            return cfg
 
         def _make_noise_problem(*, seed: int, **cfg):
             return make_noise_problem(seed=seed, **cfg)
@@ -279,6 +298,8 @@ def run_noise_sweep(
             plot=plot,
             make_problem_fn=_make_noise_problem,
             problem_cfg_fn=_noise_problem_cfg,
+            bw_policy=bw_policy,
+            companion_scaling=companion_scaling,
         )
 
     total = len(values) * n_trials
@@ -293,16 +314,23 @@ def run_noise_sweep(
     done = n_skipped
 
     for i, (ratio, noise_std) in enumerate(zip(var_ratios, noise_stds)):
+        cfg = dict(base_problem)
+        cfg.update(
+            companion_overrides(
+                "var_ratio", float(ratio), base_problem, profile=companion_scaling,
+            )
+        )
+        effective_m = int(cfg["m"])
         for j in range(n_trials):
             if _trial_already_done(raw, methods, i, j):
                 continue
 
             problem_seed = seed0 + j
-            include_bw_trial = bool(include_bw) and (j < bw_runs_eff)
+            include_bw_trial = bw_policy.should_run(j, effective_m)
             t_trial0 = time.perf_counter()
             with quiet_nested_tqdm():
                 hmm, jpts, data = make_noise_problem(
-                    K=K, D=D, N=N, m=m,
+                    K=K, D=D, N=N, m=effective_m,
                     epsilon=epsilon,
                     signal_std=signal_std,
                     noise_std=float(noise_std),
@@ -323,7 +351,10 @@ def run_noise_sweep(
             for tr in trials:
                 raw[tr.method][i].append(tr.total_err)
                 raw_time[tr.method][i].append(tr.elapsed_s)
+                if tr.method == BW_METHOD:
+                    bw_policy.record_bw(tr.elapsed_s, effective_m)
             problem_seeds[i].append(problem_seed)
+            meta_out.update(bw_policy.meta_updates())
 
             done += 1
             trial_scores = {tr.method: float(tr.total_err) for tr in trials}
@@ -389,23 +420,29 @@ def run_noise_sweep(
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("sweeps")
+    data_dir = args.output_dir or default_data_dir("sweeps")
+    plot_dir = default_plot_dir("sweeps")
+    out_dir = data_dir  # JSON / fits; figures use plot_dir
     os.makedirs(out_dir, exist_ok=True)
 
     if args.signal_std is None:
         args.signal_std = default_signal_std(args.K)
 
-    results_path = resolve_results_json(args, out_dir, "sweep_noise.json")
-    png_path = os.path.join(out_dir, "sweep_noise.png")
+    results_path = resolve_results_json(
+        args, out_dir,
+        "sweep_noise_scaled.json" if args.companion_scaling == "scaled"
+        else "sweep_noise.json",
+    )
+    fig_name = (
+        "sweep_noise_scaled.pdf" if args.companion_scaling == "scaled"
+        else "sweep_noise.pdf"
+    )
+    fig_path = os.path.join(plot_dir, fig_name)
+    scaled_note = ", scaled m" if args.companion_scaling == "scaled" else ""
     plot_cfg = dict(
         xlabel=r"Noise / signal variance ratio  $\sigma_n^2 / \sigma_{\mathrm{sig}}^2$",
-        title=(
-            f"HMM error vs additive noise variance  "
-            f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
-            f"$\\sigma_{{\\mathrm{{sig}}}}={args.signal_std:g}$, "
-            f"runs={args.n_trials})"
-        ),
-        save_path=png_path,
+        title="HMM error vs additive noise variance",
+        save_path=fig_path,
         log_x=(args.scale == "log"),
         log_y=True,
         style=args.plot_style,
@@ -419,8 +456,8 @@ def main() -> None:
                 values, summary,
                 xlabel=plot_cfg["xlabel"],
                 title=plot_cfg["title"],
-                save_path=args.output_dir and png_path or plot_cfg["save_path"],
-                log_x=bool(plot.get("log_x", False)),
+                save_path=args.output_dir and fig_path or plot_cfg["save_path"],
+                log_x=bool(plot_cfg.get("log_x", False)),
                 log_y=plot_cfg["log_y"],
                 style=args.plot_style,
             )
@@ -467,6 +504,7 @@ def main() -> None:
         resume=args.resume,
         plot=plot_cfg,
         **bw_kwargs_from_args(args),
+        **companion_scaling_kwargs_from_args(args),
     )
     print()
     print_sweep_table("σ_n²/σ_sig²", values, summary)
@@ -476,7 +514,7 @@ def main() -> None:
             values, summary,
             xlabel=plot_cfg["xlabel"],
             title=plot_cfg["title"],
-            save_path=png_path,
+            save_path=fig_path,
             log_x=(args.scale == "log"), log_y=True,
             style=args.plot_style,
         )

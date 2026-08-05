@@ -12,7 +12,7 @@ Usage:
     python tests/demos/test_pipeline.py --save --hard-warm-start
 
 Plot windows use QtAgg (via PyQt6). Install dependencies with pip install -r requirements.txt.
-If no GUI backend is available, plots are saved to tests/output/ and opened with
+If no GUI backend is available, plots are saved to tests/output/plots/demos/ and opened with
 your system's image viewer.
 """
 
@@ -246,7 +246,7 @@ def _build_eval_results(results_fit, hmm):
 
 
 # Demo CP panel: Uncoupled + legacy Coupled baseline + strong mild picks.
-_PIPELINE_CP_METHODS = ("Uncoupled", "1a", "1b", "4c", "6c")
+_PIPELINE_CP_METHODS = ("Uncoupled", "1a", "1b", "2c", "3c")
 
 
 def run_demo(
@@ -278,14 +278,14 @@ def run_demo(
         save_plots = True
         if plot_dir is None:
             plot_dir = os.path.join(
-                os.path.dirname(os.path.dirname(__file__)), "output", "demos",
+                os.path.dirname(os.path.dirname(__file__)), "output", "plots", "demos",
             )
         print(
             "\n  No GUI backend — saving plots and opening with your image viewer."
         )
     if save_plots and plot_dir is None:
         plot_dir = os.path.join(
-            os.path.dirname(os.path.dirname(__file__)), "output", "demos",
+            os.path.dirname(os.path.dirname(__file__)), "output", "plots", "demos",
         )
     show = False  # defer display until all figures are built
 
@@ -354,7 +354,7 @@ def run_demo(
     print(f"    Time: {r_u.elapsed_s:.2f}s, iters: {r_u.n_iter}  "
           f"(T = mean of T-aligned per-channel estimates)")
 
-    # Coupled taxonomy panel: 1a = legacy Coupled baseline; 1b/4c/6c = strong.
+    # Coupled taxonomy panel: 1a = legacy Coupled baseline; 1b/2c/3c = strong.
     coupled_ids = [m for m in _PIPELINE_CP_METHODS if m != "Uncoupled"]
     warm = None
     for mid in coupled_ids:
@@ -368,7 +368,7 @@ def run_demo(
             perm_method=perm_method,
             store_jpt_recon_history=True,
             align_reference="prev_T",
-            lambda_T=hard_lambda_T if mid in ("1b", "4c") else 0.0,
+            lambda_T=hard_lambda_T if mid in ("1b", "2c") else 0.0,
         )
         if mid == "1a":
             # Soft baseline: keep make_named_solver rho default (0.85).
@@ -384,7 +384,7 @@ def run_demo(
             note.append("legacy Coupled baseline")
         if hard_warm_start and mid != "1a":
             note.append("1a warm-start")
-        if hard_lambda_T and mid in ("1b", "4c"):
+        if hard_lambda_T and mid in ("1b", "2c"):
             note.append(f"lambda_T={hard_lambda_T}")
         note_s = f"  ({', '.join(note)})" if note else ""
         print(f"    Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}{note_s}")
@@ -626,10 +626,10 @@ def _parse_cli_args() -> "argparse.Namespace":
                    help="Save plots to disk instead of opening windows.")
     p.add_argument("--hard-lambda-T", type=float, default=0.0,
                    dest="hard_lambda_T",
-                   help="Tikhonov shrinkage toward I_K (λ_T) for 1b / 4c. "
+                   help="Tikhonov shrinkage toward I_K (λ_T) for 1b / 2c. "
                         "Default 0.")
     p.add_argument("--hard-warm-start", action="store_true",
-                   help="Initialize 1b/4c/6c from the 1a (legacy Coupled) fit "
+                   help="Initialize 1b/2c/3c from the 1a (legacy Coupled) fit "
                         "(off by default).")
     p.add_argument("--perm-method",
                    choices=["brute", "hungarian", "qap", "spectral"], default=None,

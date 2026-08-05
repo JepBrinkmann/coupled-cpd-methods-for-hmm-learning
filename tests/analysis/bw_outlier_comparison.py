@@ -9,10 +9,10 @@ and renders loss curves + HMM heatmaps for representative outliers.
 Usage::
 
     python -m tests.analysis.bw_outlier_comparison \\
-        tests/output/sweeps/sweep_emissions.json
+        tests/output/data/sweeps/sweep_emissions.json
 
     python -m tests.analysis.bw_outlier_comparison \\
-        tests/output/sweeps/sweep_emissions.json --D 130 --threshold 0.5
+        tests/output/data/sweeps/sweep_emissions.json --D 130 --threshold 0.5
 """
 
 from __future__ import annotations

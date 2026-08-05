@@ -29,7 +29,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
     HARD_VARIANT_METHODS,
     configure_matplotlib,
-    default_output_dir,
+    default_data_dir, default_plot_dir, default_output_dir,
     resolve_sweep_values,
     run_custom_sweep,
     plot_sweep,
@@ -71,7 +71,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("sweeps")
+    data_dir = args.output_dir or default_data_dir("sweeps")
+    plot_dir = default_plot_dir("sweeps")
+    out_dir = data_dir  # JSON / fits; figures use plot_dir
     os.makedirs(out_dir, exist_ok=True)
     results_path = resolve_results_json(args, out_dir, "sweep_hard_variants.json")
 
@@ -110,7 +112,7 @@ def main() -> None:
         xlabel="Emission spread",
         title=(f"PINV_BCD variants vs Coupled  "
                f"(m={args.m}, λ_T={args.lambda_T}, runs={args.n_trials})"),
-        save_path=os.path.join(out_dir, "sweep_hard_variants.png"),
+        save_path=os.path.join(plot_dir, "sweep_hard_variants.pdf"),
         log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )

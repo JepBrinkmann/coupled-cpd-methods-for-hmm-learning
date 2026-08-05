@@ -1,0 +1,112 @@
+Mild regime combo benchmark: K=4, D=30, N=5, m=1000000, ε=0.1, spread=2.0, max_iter=1000, runs=5, align_reference=prev_T
+11 combos × 5 runs = 55 fits
+
+Generating problem seed=0 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=1 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=2 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=3 (m=1000000) ...
+  ready in 0.0s
+Generating problem seed=4 (m=1000000) ...
+  ready in 0.0s
+Merged 88 prior combo cells from /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.json
+
+=== cpd_als_extrap+soft_probe ===
+  seed=0: C_total=0.0238  time=2.82s
+  seed=1: C_total=0.2910  time=10.30s
+  seed=2: C_total=0.0143  time=2.28s
+  seed=3: C_total=0.1729  time=10.41s
+  seed=4: C_total=0.0147  time=2.69s
+
+=== cpd_als_extrap+stacked_nnls ===
+  seed=0: C_total=0.0231  time=1.65s
+  seed=1: C_total=0.0141  time=2.30s
+  seed=2: C_total=0.0138  time=2.33s
+  seed=3: C_total=0.0228  time=6.71s
+  seed=4: C_total=0.0144  time=1.55s
+
+=== cpd_als_extrap+stacked_pinv ===
+  seed=0: C_total=0.0231  time=2.14s
+  seed=1: C_total=0.0141  time=1.86s
+  seed=2: C_total=0.0138  time=1.54s
+  seed=3: C_total=0.0228  time=5.98s
+  seed=4: C_total=0.0144  time=1.37s
+
+=== cpd_als_extrap+stacked_mirror ===
+  seed=0: C_total=0.0231  time=1.16s
+  seed=1: C_total=0.0141  time=2.27s
+  seed=2: C_total=0.0138  time=1.55s
+  seed=3: C_total=0.0228  time=6.90s
+  seed=4: C_total=0.0144  time=1.41s
+
+=== cpd_als_extrap+manifold_pg ===
+  seed=0: C_total=0.0233  time=1.12s
+  seed=1: C_total=0.0142  time=2.08s
+  seed=2: C_total=0.0138  time=2.44s
+  seed=3: C_total=0.0227  time=7.31s
+  seed=4: C_total=0.0143  time=1.56s
+
+=== cpd_als_extrap+combined_form2 ===
+  seed=0: C_total=0.0291  time=13.84s
+  seed=1: C_total=0.0142  time=2.19s
+  seed=2: C_total=0.0136  time=1.66s
+  seed=3: C_total=0.0231  time=7.63s
+  seed=4: C_total=0.0143  time=1.60s
+
+=== cpd_als_extrap+probe_consensus ===
+  seed=0: C_total=0.0220  time=3.66s
+  seed=1: C_total=0.0148  time=4.55s
+  seed=2: C_total=0.0136  time=4.48s
+  seed=3: C_total=0.0216  time=12.68s
+  seed=4: C_total=0.0139  time=4.23s
+
+=== cpd_als_extrap+perm_joint ===
+  seed=0: C_total=0.0231  time=2.92s
+  seed=1: C_total=0.0141  time=4.51s
+  seed=2: C_total=0.0138  time=2.65s
+  seed=3: C_total=0.0228  time=10.47s
+  seed=4: C_total=0.0144  time=2.74s
+
+=== cpd_als_extrap+soft_perm ===
+  seed=0: C_total=0.0231  time=1.88s
+  seed=1: C_total=0.0141  time=2.74s
+  seed=2: C_total=0.0138  time=1.60s
+  seed=3: C_total=0.1144  time=12.07s
+  seed=4: C_total=0.0144  time=2.57s
+
+=== cpd_als_extrap+struct_T ===
+  seed=0: C_total=0.0343  time=2.28s
+  seed=1: C_total=0.0226  time=2.73s
+  seed=2: C_total=0.0251  time=1.91s
+  seed=3: C_total=0.0420  time=6.78s
+  seed=4: C_total=0.0262  time=1.56s
+
+=== cpd_als_extrap+em_bridge ===
+  seed=0: C_total=0.1583  time=41.89s
+  seed=1: C_total=0.0148  time=20.00s
+  seed=2: C_total=0.0137  time=10.97s
+  seed=3: C_total=0.6582  time=41.59s
+  seed=4: C_total=0.1539  time=45.54s
+
+========================================================================================
+combo                                     C_total mean±std        time mean±std (s)       n
+----------------------------------------------------------------------------------------
+cpd_als_extrap+probe_consensus              0.0172 ±  0.0038         5.92 ±   3.39      5
+cpd_als_extrap+stacked_mirror               0.0176 ±  0.0043         2.66 ±   2.15      5
+cpd_als_extrap+stacked_pinv                 0.0176 ±  0.0043         2.58 ±   1.72      5
+cpd_als_extrap+stacked_nnls                 0.0176 ±  0.0043         2.91 ±   1.93      5
+cpd_als_extrap+perm_joint                   0.0176 ±  0.0043         4.66 ±   2.99      5
+cpd_als_extrap+manifold_pg                  0.0177 ±  0.0044         2.90 ±   2.25      5
+cpd_als_extrap+combined_form2               0.0189 ±  0.0062         5.38 ±   4.79      5
+cpd_als_extrap+struct_T                     0.0300 ±  0.0071         3.05 ±   1.90      5
+cpd_als_extrap+soft_perm                    0.0360 ±  0.0394         4.17 ±   3.97      5
+cpd_als_extrap+soft_probe                   0.1034 ±  0.1115         5.70 ±   3.80      5
+cpd_als_extrap+em_bridge                    0.1998 ±  0.2378        32.00 ±  13.85      5
+----------------------------------------------------------------------------------------
+Best C_total: cpd_als_extrap+probe_consensus  (0.0172)
+Fastest:      cpd_als_extrap+stacked_pinv  (2.58s)
+
+Wrote /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.txt
+Wrote /home/tective/Desktop/Thesis/tests/output/analysis/coupled_combo_mild.json

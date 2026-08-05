@@ -7,9 +7,15 @@ tests/
   demos/           End-to-end demo (test_pipeline.py, demo_pipeline.ipynb)
   analysis/        JPT / multi-seed studies + notebooks
   output/
-    sweeps/        JSON checkpoints + PNGs from sweep scripts
-    demos/         PNGs from test_pipeline.py
-    analysis/      PNGs from analysis scripts
+    data/
+      sweeps/      JSON checkpoints + *_fits/ NPZs
+      analysis/    analysis JSON / NPZ / logs
+      overnight/   overnight run logs
+      jpt_cache/   regenerable problem cache
+    plots/
+      sweeps/      sweep_*.pdf (+ *_box.pdf)
+      analysis/    analysis figures
+      demos/       pipeline PNGs
 ```
 
 Tutorial curriculum (HMM → CPD): [`../notebooks/`](../notebooks/README.md).
@@ -26,12 +32,22 @@ jupyter lab tests/demos/demo_pipeline.ipynb
 jupyter lab notebooks/experiments/results_browser.ipynb
 ```
 
-Experiment notebooks prefer `tests/output/sweeps/sweep_*.json`
+Experiment notebooks prefer `tests/output/data/sweeps/sweep_*.json`
 and **plot from that data** (not from saved PNGs). Mini sweep notebooks only
 refit when the JSON is missing (`FORCE_RERUN = True` to force). Demos/analysis
 still use PNG fallback until they grow JSON logs.
 
 ## Standard CP sweeps
+
+Default panel uses taxonomy IDs from combo stability screen
+(`Uncoupled`, `1a`, `1b`, `1h`, `2b`, `2h`, `3b`, `3h`; `1a` always kept).
+Override with `THESIS_CP_METHODS=…` or `THESIS_CP_METHODS=promising`.
+Overnight sets `export THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h`.
+
+**Isolated vs scaled** companion sweeps (`--companion-scaling scaled`):
+states and emissions run both modes overnight — see
+`tests/common/sweep_scaling.py` and
+[`docs/solvers/promising_sweep_plan.md`](../docs/solvers/promising_sweep_plan.md).
 
 Run from the **repository root** (`~/Desktop/Thesis`). Use **dots** in the module
 path, not slashes:
@@ -63,17 +79,18 @@ from 0 to 5, 20 points)::
 python -m tests.sweeps.sweep_noise --num-points 20 --runs 20
 # crash-safe resume / replot:
 python -m tests.sweeps.sweep_noise --resume
-python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
+python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json
 ```
 
-Sweeps write per-trial JSON next to the PNG (e.g. `sweep_noise.json`) and
+Sweeps write per-trial JSON next to the PDF (e.g. `sweep_noise.json`) and
 accept `--resume` / `--replot-from`.
 
 Final figures (via `plot_sweep`): 2×1 **error / runtime** mean±std
-(`sweep_*.png`) and companion **boxplots** (`sweep_*_box.png`, stacked
-2×1 error above runtime; whiskers = 10–90%, markers = outliers only).
+(`tests/output/plots/sweeps/sweep_*.pdf`) and companion **boxplots**
+(`…/sweep_*_box.pdf`, stacked 2×1 error above runtime; Tukey whiskers;
+markers = outliers only).
 Std / whiskers need `runs>1`. Per-trial GT-aligned fit artifacts go under
-`tests/output/sweeps/<name>_fits/`.
+`tests/output/data/sweeps/<name>_fits/`.
 
 Method colours / markers are shared across sweeps, demos, and analysis
 via `hmm_lib.utils.plot.style` (MATLAB ColorOrder + fixed markers per
@@ -92,7 +109,8 @@ Default in code: brute for \(K\le 6\), qap for \(K\ge 7\).
 python -m tests.sweeps.sweep_permutation
 python -m tests.sweeps.sweep_permutation --only heatmap --runs 5
 python -m tests.sweeps.sweep_permutation --only k-curve --runs 5
-# outputs: tests/output/sweeps/permutation/
+# outputs: tests/output/data/sweeps/permutation/ (JSON)
+#          tests/output/plots/sweeps/permutation/ (figures)
 ```
 
 
@@ -143,7 +161,7 @@ python tests/demos/test_pipeline.py --emission-spread 1.0 --hard-lambda-T 0.1
 python -m tests.analysis.hmm_data_overview
 ```
 
-Writes `tests/output/analysis/hmm_data_overview.png`.
+Writes `tests/output/plots/analysis/hmm_data_overview.png`.
 
 **JPT vs samples** — normalised empirical vs **clean** true JPT error vs `m`
 (`tests/analysis/jpt_vs_samples.py` — 1×2: vary \(D\) at \(\sigma_n=0\);
@@ -155,7 +173,7 @@ python -m tests.analysis.jpt_vs_samples
 python -m tests.analysis.jpt_vs_samples --D-values 10 30 50 --m-max 1000000 --n-points 15
 ```
 
-Writes `tests/output/analysis/jpt_vs_samples.png`.  Same clean-\(O\)
+Writes `tests/output/plots/analysis/jpt_vs_samples.png`.  Same clean-\(O\)
 protocol as `tests/sweeps/sweep_noise.py` (regression:
 `tests/test_clean_O_protocol.py`).
 
@@ -172,7 +190,7 @@ jupyter notebook notebooks/experiments/jpt_sampling_and_noise.ipynb
 python -m tests.analysis.jpt_noise_tensors
 ```
 
-Writes `tests/output/analysis/jpt_noise_tensors.png`.
+Writes `tests/output/plots/analysis/jpt_noise_tensors.png`.
 
 **Noise recovery** — sharpen empirical JPTs / denoise continuous \(y\)
 before binning, score vs clean $^{\infty}\underline{\mathbf{P}}$
@@ -183,7 +201,7 @@ python -m tests.analysis.jpt_noise_recovery
 python -m tests.analysis.jpt_noise_recovery --m 2000000 --n-trials 5
 ```
 
-Writes `tests/output/analysis/jpt_noise_recovery.png`.
+Writes `tests/output/plots/analysis/jpt_noise_recovery.png`.
 
 **Multi-seed benchmark:**
 
@@ -207,7 +225,7 @@ bash tests/run_overnight.sh --list
 bash tests/run_overnight.sh --phase 1          # today
 bash tests/run_overnight.sh --phase 2          # tomorrow
 # or detached (no RAM cap — see overnight.md for systemd):
-nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
+nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
 ```
 
 Runs large-run sweep recipes (see `tests/run_overnight.sh`):

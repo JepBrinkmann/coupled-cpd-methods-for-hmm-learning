@@ -61,7 +61,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_M,
     SWEEP_DEFAULT_N,
     configure_matplotlib,
-    default_output_dir,
+    default_data_dir, default_plot_dir, default_output_dir,
     quiet_nested_tqdm,
     resolve_sweep_values,
 )
@@ -242,6 +242,7 @@ def run_heatmap(
     probe_tol: float,
     seed0: int,
     out_dir: Path,
+    plot_dir: Path,
     show_progress: bool,
 ) -> dict:
     payload = {
@@ -292,7 +293,7 @@ def run_heatmap(
             m: {k: v.tolist() for k, v in grids[m].items()} for m in methods
         }
         _plot_heatmaps_for_K(
-            K, methods, epsilons, var_ratios, grids, out_dir,
+            K, methods, epsilons, var_ratios, grids, plot_dir,
         )
         save_json(out_dir / "sweep_permutation_heatmap.json", payload)
 
@@ -380,6 +381,7 @@ def run_k_curve(
     probe_tol: float,
     seed0: int,
     out_dir: Path,
+    plot_dir: Path,
     show_progress: bool,
 ) -> dict:
     payload = {
@@ -427,7 +429,7 @@ def run_k_curve(
         save_json(out_dir / "sweep_permutation_k.json", payload)
 
     pbar.close()
-    _plot_k_curve(K_values, payload["results"], epsilon, var_ratio, out_dir)
+    _plot_k_curve(K_values, payload["results"], epsilon, var_ratio, plot_dir)
     return payload
 
 
@@ -555,8 +557,11 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-    out_dir = Path(args.output_dir or default_output_dir()) / "permutation"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    data_dir = Path(args.output_dir or default_data_dir("sweeps")) / "permutation"
+    plot_dir = Path(default_plot_dir("sweeps")) / "permutation"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    plot_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = data_dir  # JSON checkpoints; figures go to plot_dir via helpers below
     show = not args.no_progress
 
     epsilons = resolve_sweep_values(
@@ -572,7 +577,8 @@ def main() -> None:
         param_name="var-ratio",
     )
 
-    print(f"Output: {out_dir}")
+    print(f"Data: {data_dir}")
+    print(f"Plots: {plot_dir}")
     print(f"m={args.m}, N={args.N}, D={args.D}, runs={args.n_trials}, "
           f"probe_iter={args.probe_max_iter}")
 
@@ -590,7 +596,8 @@ def main() -> None:
             probe_max_iter=args.probe_max_iter,
             probe_tol=args.probe_tol,
             seed0=args.seed,
-            out_dir=out_dir,
+            out_dir=data_dir,
+            plot_dir=plot_dir,
             show_progress=show,
         )
 
@@ -606,7 +613,8 @@ def main() -> None:
             probe_max_iter=args.probe_max_iter,
             probe_tol=args.probe_tol,
             seed0=args.seed + 7,
-            out_dir=out_dir,
+            out_dir=data_dir,
+            plot_dir=plot_dir,
             show_progress=show,
         )
 

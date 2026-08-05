@@ -27,7 +27,7 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 
 from tests.common.sweep_common import (
     SWEEP_DEFAULT_M, SWEEP_DEFAULT_RUNS,
-    configure_matplotlib, default_output_dir, resolve_sweep_values,
+    configure_matplotlib, default_data_dir, default_plot_dir, default_output_dir, resolve_sweep_values,
     run_sweep, plot_sweep, print_sweep_table,
     add_bw_cli_args, bw_kwargs_from_args,
     add_results_cli_args,
@@ -67,7 +67,9 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("sweeps")
+    data_dir = args.output_dir or default_data_dir("sweeps")
+    plot_dir = default_plot_dir("sweeps")
+    out_dir = data_dir  # JSON / fits; figures use plot_dir
     os.makedirs(out_dir, exist_ok=True)
     results_path = resolve_results_json(args, out_dir, "sweep_emission_spread.json")
 
@@ -80,7 +82,7 @@ def main() -> None:
                 values, summary,
                 xlabel=plot.get("xlabel", "sweep value"),
                 title=plot.get("title", payload.get("sweep_name", "sweep")),
-                save_path=plot.get("save_path") or results_path.replace(".json", ".png"),
+                save_path=plot.get("save_path") or results_path.replace(".json", ".pdf"),
                 log_x=bool(plot.get("log_x", False)),
                 log_y=bool(plot.get("log_y", True)),
                 style=args.plot_style,
@@ -105,10 +107,8 @@ def main() -> None:
           f"hard_lambda_T={args.hard_lambda_T}, runs={args.n_trials})")
     plot_cfg = dict(
         xlabel="Emission spread  (concentration; smaller = more overlap)",
-        title=(f"HMM error vs emission spread  "
-               f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
-               f"runs={args.n_trials})"),
-        save_path=os.path.join(out_dir, "sweep_emission_spread.png"),
+        title="HMM error vs emission spread",
+        save_path=os.path.join(plot_dir, "sweep_emission_spread.pdf"),
         log_x=(args.scale == "log"), log_y=True,
         style=args.plot_style,
     )

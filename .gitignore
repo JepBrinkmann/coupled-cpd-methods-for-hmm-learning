@@ -8,8 +8,12 @@ __pycache__/
 venv/
 env/
 
-# Regenerated test plots and sweep outputs
-tests/output/
+# Regenerable / heavy under tests/output (JSON + figures ARE tracked)
+tests/output/data/jpt_cache/
+tests/output/data/**/*_fits/
+tests/output/jpt_cache/
+tests/output/**/*_fits/
+tests/output/obsolete/
 
 # Tooling caches
 .pytest_cache/

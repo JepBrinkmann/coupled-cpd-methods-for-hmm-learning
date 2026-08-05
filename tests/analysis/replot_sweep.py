@@ -5,9 +5,9 @@ Replot a sweep from its per-trial JSON checkpoint (no refitting).
 
 Usage::
 
-    python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
-    python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json \\
-        --style band --output tests/output/sweeps/sweep_noise_band.png
+    python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json
+    python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json \\
+        --style band --output tests/output/plots/sweeps/sweep_noise_band.pdf
 """
 
 from __future__ import annotations
@@ -20,10 +20,12 @@ runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
 
 from tests.common.sweep_common import (
     configure_matplotlib,
+    format_param_banner,
     load_sweep_results,
     plot_methods_from_summary,
     plot_sweep,
     print_sweep_table,
+    short_sweep_title,
     DEFAULT_PERM_BRUTE_MAX_K,
 )
 
@@ -37,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument(
         "--output", type=str, default=None,
-        help="Override PNG path (default: plot.save_path in JSON, else alongside JSON).",
+        help="Override output path (default: plot.save_path in JSON, else alongside JSON).",
     )
     p.add_argument("--title", type=str, default=None)
     p.add_argument("--xlabel", type=str, default=None)
@@ -69,6 +71,7 @@ def main() -> None:
         restore_fits=restore,
     )
     plot = dict(payload.get("plot") or {})
+    meta = dict(payload.get("meta") or {})
     methods = plot_methods_from_summary(summary, payload=payload)
 
     if args.table:
@@ -77,15 +80,10 @@ def main() -> None:
             values, summary, methods=methods,
         )
 
-    xlabel = args.xlabel or plot.get("xlabel") or (
-        payload.get("param_name") or "sweep value"
-    )
-    title = args.title or plot.get("title") or (
-        f"{payload.get('sweep_name', 'sweep')}  "
-        f"(from {os.path.basename(args.results_json)})"
-    )
-    # Default to error bars (mean±std), matching the runtime panel — never
-    # fall back to shaded bands unless the user explicitly asks.
+    param = payload.get("param_name") or payload.get("sweep_name") or "x"
+    xlabel = args.xlabel or plot.get("xlabel") or param
+    # Prefer short title; params go in the bottom banner.
+    title = args.title or short_sweep_title(str(param))
     style = args.style or "errorbar"
     if args.log_x and args.linear_x:
         raise SystemExit("Pass at most one of --log-x / --linear-x")
@@ -100,17 +98,16 @@ def main() -> None:
     save_path = args.output or plot.get("save_path")
     if not save_path:
         base, _ = os.path.splitext(args.results_json)
-        save_path = base + ".png"
+        save_path = base + ".pdf"
 
-    param = payload.get("param_name") or payload.get("sweep_name") or ""
     if "annotate_perm_switch" in plot:
         annotate_perm = bool(plot["annotate_perm_switch"])
     else:
-        # States sweep uses auto brute→QAP switch; annotate when replotted.
         annotate_perm = str(param).upper() in {"K", "STATES"} or (
             "states" in os.path.basename(args.results_json).lower()
         )
     perm_k = int(plot.get("perm_brute_max_K", DEFAULT_PERM_BRUTE_MAX_K))
+    banner = format_param_banner(meta)
 
     plot_sweep(
         values, summary,
@@ -123,6 +120,8 @@ def main() -> None:
         methods=methods,
         annotate_perm_switch=annotate_perm,
         perm_brute_max_K=perm_k,
+        param_banner=banner,
+        meta=meta,
     )
     print(f"Wrote {save_path}  (log_x={log_x})")
 

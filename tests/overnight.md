@@ -14,10 +14,10 @@ Machine reference (this box): **~14 GiB RAM**. Half ≈ **`7G`**.
 |--------|---------|
 | Status | `systemctl --user status thesis-weekend.service` |
 | Stop (safe; checkpoints kept) | `systemctl --user stop thesis-weekend.service` |
-| Follow live log | `tail -F "$(ls -t tests/output/overnight/run_*.log \| head -1)"` |
+| Follow live log | `tail -F "$(ls -t tests/output/data/overnight/run_*.log \| head -1)"` |
 | List jobs | `bash tests/run_overnight.sh --list` |
 
-All sweep JSON is under `tests/output/sweeps/`. Every trial is checkpointed
+All sweep JSON is under `tests/output/data/sweeps/`. Every trial is checkpointed
 with `--resume`, so **stop anytime** and restart later without losing work.
 
 ---
@@ -35,6 +35,10 @@ MEMORY_MAX=7G
 
 systemd-run --user --unit=thesis-weekend \
   --property=MemoryMax=${MEMORY_MAX} \
+  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h \
+  --setenv=INCLUDE_BW=1 \
+  --setenv=BW_RUNS=3 \
+  --setenv=BW_MAX_TRIAL_SEC=300 \
   --setenv=RUNS=20 \
   --setenv=BW_MAX_SAMPLES=500000 \
   --setenv=OPENBLAS_NUM_THREADS=4 \
@@ -42,7 +46,7 @@ systemd-run --user --unit=thesis-weekend \
   --setenv=MKL_NUM_THREADS=4 \
   --setenv=NUMEXPR_NUM_THREADS=4 \
   --setenv=MALLOC_ARENA_MAX=2 \
-  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/run_overnight.sh --only states,emissions,epsilon,emission_spread,noise,lambda_T,samples,channels,hard_variants,spread_lambda,spread_lambda_structured,alpha_lambda_structured >> tests/output/overnight/weekend.log 2>&1'
+  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/run_overnight.sh --only states,states_scaled,emissions,emissions_scaled,epsilon,emission_spread,noise,noise_scaled,samples,channels >> tests/output/data/overnight/weekend.log 2>&1'
 ```
 
 ### Memory knobs
@@ -93,7 +97,7 @@ pkill -f 'tests/run_overnight.sh' ; pkill -f 'tests.sweeps.sweep_'
 ## Resume (continue later)
 
 Same as **Start** — `run_overnight.sh` always passes `--resume` to 1-D sweeps.
-Existing `tests/output/sweeps/sweep_*.json` are loaded; finished
+Existing `tests/output/data/sweeps/sweep_*.json` are loaded; finished
 `(grid point × trial)` cells are skipped.
 
 ```bash
@@ -101,6 +105,10 @@ Existing `tests/output/sweeps/sweep_*.json` are loaded; finished
 MEMORY_MAX=7G
 systemd-run --user --unit=thesis-weekend \
   --property=MemoryMax=${MEMORY_MAX} \
+  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h \
+  --setenv=INCLUDE_BW=1 \
+  --setenv=BW_RUNS=3 \
+  --setenv=BW_MAX_TRIAL_SEC=300 \
   --setenv=RUNS=20 \
   --setenv=BW_MAX_SAMPLES=500000 \
   --setenv=OPENBLAS_NUM_THREADS=4 \
@@ -108,7 +116,7 @@ systemd-run --user --unit=thesis-weekend \
   --setenv=MKL_NUM_THREADS=4 \
   --setenv=NUMEXPR_NUM_THREADS=4 \
   --setenv=MALLOC_ARENA_MAX=2 \
-  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/run_overnight.sh --only states,emissions,epsilon,emission_spread,noise,lambda_T,samples,channels,hard_variants,spread_lambda,spread_lambda_structured,alpha_lambda_structured >> tests/output/overnight/weekend.log 2>&1'
+  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/run_overnight.sh --only states,states_scaled,emissions,emissions_scaled,epsilon,emission_spread,noise,noise_scaled,samples,channels >> tests/output/data/overnight/weekend.log 2>&1'
 ```
 
 If systemd says the unit still exists:
@@ -131,13 +139,13 @@ Bump trial count later (appends new seeds; does not wipe old ones):
 
 | File | Role |
 |------|------|
-| `tests/output/overnight/weekend.log` | Append-only master log (all restarts) |
-| `tests/output/overnight/run_YYYYMMDD_HHMMSS_only.log` | One file per overnight invocation |
+| `tests/output/data/overnight/weekend.log` | Append-only master log (all restarts) |
+| `tests/output/data/overnight/run_YYYYMMDD_HHMMSS_only.log` | One file per overnight invocation |
 
 Always tail the **newest** run log (restarts create a new file):
 
 ```bash
-tail -F "$(ls -t tests/output/overnight/run_*.log | head -1)"
+tail -F "$(ls -t tests/output/data/overnight/run_*.log | head -1)"
 ```
 
 ---
@@ -146,22 +154,27 @@ tail -F "$(ls -t tests/output/overnight/run_*.log | head -1)"
 
 | Phase | Job id | Notes |
 |-------|--------|--------|
-| 1 | `states` | \(K=2..9\) |
-| 1 | `emissions` | \(D\) grid → 150; **slow at large \(D\)** |
+| 1 | `states` | \(K=2..9\), **isolated** (`D=30` — overlap at high \(K\)) |
+| 1 | `states_scaled` | same \(K\) grid with \(D\ge 5K\), \(m\propto K\) |
+| 1 | `emissions` | \(D\) grid → 150, **isolated** (sparse JPT at high \(D\)) |
+| 1 | `emissions_scaled` | same \(D\) grid with \(m\propto D^3\) |
 | 1 | `epsilon` | Dirichlet \(\varepsilon\) |
 | 1 | `emission_spread` | emission width |
-| 1 | `noise` | \(\sigma_n^2/\sigma_{\mathrm{sig}}^2\) |
-| 1 | `lambda_T` | PINV_BCD \(\lambda_T\) |
+| 1 | `noise` | \(\sigma_n^2/\sigma_{\mathrm{sig}}^2\) isolated |
+| 1 | `noise_scaled` | same noise grid with \(m \propto (1+\text{ratio})\) |
+| 1 | `lambda_T` | legacy PINV_BCD (skipped when `SKIP_LEGACY_BCD=1`) |
 | 2 | `samples` | \(m\) up to \(10^7\) |
-| 2 | `channels` | \(N\) up to 200 |
-| 2 | `hard_variants` | BCD family vs spread |
-| 2 | `spread_lambda` | PINV \(\lambda_T\) curves |
-| 2 | `spread_lambda_structured` | Structured \(\lambda_T\) curves |
+| 2 | `channels` | \(N\) up to 200 — **slow** (\(N\times m\) sampling) |
+| 2 | `hard_variants` | legacy BCD (skipped when `SKIP_LEGACY_BCD=1`) |
+| 2 | `spread_lambda` | legacy PINV \(\lambda_T\) curves |
+| 2 | `spread_lambda_structured` | legacy Structured \(\lambda_T\) curves |
 | 2 | `alpha_lambda_structured` | \(\alpha\times\lambda\) heatmap (**no BW**) |
 
-Defaults in the weekend recipe: `RUNS=20`, `M=1e6`, `INCLUDE_BW=1`,
-`BW_MAX_SAMPLES=500000`. Override with `--setenv=…` or env vars documented
-in `tests/run_overnight.sh`.
+Defaults in the weekend recipe: `THESIS_CP_METHODS` promising panel,
+`RUNS=20`, `M=1e6`, `INCLUDE_BW=1`, `BW_RUNS=3`, `BW_MAX_SAMPLES=500000`,
+`BW_MAX_TRIAL_SEC=300` (adaptive BW skip for large `m`).
+Optional: `SKIP_SCALED=1` drops companion scaled sweeps; `SKIP_CHANNELS=1` drops \(N\) sweep.
+Override with `--setenv=…` or env vars documented in `tests/run_overnight.sh`.
 
 Subset example (only finish emissions, then stop):
 
@@ -178,7 +191,7 @@ Useful for debugging; **does not** isolate RAM from the desktop:
 ```bash
 bash tests/run_overnight.sh --list
 bash tests/run_overnight.sh --only emissions
-nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
+nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
 ```
 
 Prefer the **systemd** recipe above for multi-hour runs.
@@ -189,7 +202,7 @@ Prefer the **systemd** recipe above for multi-hour runs.
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| Log file not updating | Tailing an old `run_*.log` | `ls -t tests/output/overnight/run_*.log \| head -1` |
+| Log file not updating | Tailing an old `run_*.log` | `ls -t tests/output/data/overnight/run_*.log \| head -1` |
 | Sweep dies; Cursor fine | Hit `MemoryMax` | Raise slightly, or lower `BW_MAX_SAMPLES` / skip large-\(D\) points |
 | Whole machine freezes / Cursor dies | No cap / too high `MemoryMax` + BLAS×16 | Use `MemoryMax=7G` and 4 BLAS threads |
 | Unit fails to start | Stale failed unit | `systemctl --user reset-failed thesis-weekend.service` |
@@ -200,7 +213,7 @@ Progress snapshot (CPD trial counts):
 .venv/bin/python - <<'PY'
 import json
 from pathlib import Path
-for p in sorted(Path("tests/output/sweeps").glob("sweep_*.json")):
+for p in sorted(Path("tests/output/data/sweeps").glob("sweep_*.json")):
     d = json.loads(p.read_text())
     print(f"{p.name}: completed={d.get('n_trials_completed')}  "
           f"bw={ (d.get('meta') or {}).get('include_bw') }  "

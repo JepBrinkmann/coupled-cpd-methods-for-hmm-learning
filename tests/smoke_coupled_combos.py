@@ -14,19 +14,22 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import runpy
 import sys
 import time
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
 runpy.run_path(os.path.join(os.path.dirname(__file__), "_bootstrap.py"))
 
 from hmm_lib.solvers.coupled.registry import (
+    COUPLING_BLOCK_EXPERIMENTAL,
     COUPLING_BLOCK_ORDER,
     COUPLING_BLOCKS,
+    FIT_BLOCK_EXPERIMENTAL,
     FIT_BLOCK_ORDER,
     FIT_BLOCKS,
     make_solver,
@@ -43,7 +46,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_N,
     SWEEP_DEFAULT_TOL,
     add_jpt_cache_cli_args,
-    default_output_dir,
+    default_data_dir, default_output_dir,
     jpt_cache_kwargs_from_args,
     make_problem,
 )
@@ -75,13 +78,24 @@ def parse_args() -> argparse.Namespace:
         "--fits",
         nargs="*",
         default=None,
-        help="Fit blocks to run (default: all). E.g. --fits joint",
+        help="Fit blocks to run (default: taxonomy order). E.g. --fits joint",
     )
     p.add_argument(
         "--couplings",
         nargs="*",
         default=None,
         help="Coupling blocks to run (default: all).",
+    )
+    p.add_argument(
+        "--include-experimental",
+        action="store_true",
+        help="Also run FIT_BLOCK_EXPERIMENTAL fits (cyclic, form2_mm).",
+    )
+    p.add_argument(
+        "--merge-json",
+        type=str,
+        default=None,
+        help="Optional existing coupled_combo_mild.json to merge (skip done cells).",
     )
     p.add_argument(
         "--output", type=str, default=None,
@@ -110,7 +124,7 @@ def run_combo(
         verbose=False,
         rng=np.random.default_rng(seed + 10_000),
         alpha=0.95,
-        rho=0.85 if coupling in ("soft_probe", "probe_consensus") else 0.0,
+        rho=0.85 if coupling in ("soft_probe", "probe_consensus", "soft_perm") else 0.0,
     )
     if fit == "joint":
         kw.update(lambda_A=0.05, md_inner=1)
@@ -120,6 +134,16 @@ def run_combo(
         kw.update(o_passes=3)
     elif fit == "form2_mm":
         kw.update(md_step_O=0.1, md_inner=5)
+    elif fit == "moment_em":
+        kw.update(md_inner=1)
+    if coupling == "struct_T":
+        kw.update(lambda_T=0.05, lambda_A=0.1, md_step_T=0.2, md_inner=3)
+    elif coupling == "em_bridge":
+        kw.update(momentum_beta=0.0)
+    elif coupling == "perm_joint":
+        kw.update(md_inner=2)
+    elif coupling == "soft_perm":
+        kw.update(md_inner=3)
     solver = make_solver(fit, coupling, **kw)
     t0 = time.perf_counter()
     res = solver.fit(jpts)
@@ -129,10 +153,48 @@ def run_combo(
     return err, elapsed
 
 
+def _load_merge(path: Optional[str]) -> Dict[str, Dict[str, List[float]]]:
+    if not path or not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8") as f:
+        blob = json.load(f)
+    out: Dict[str, Dict[str, List[float]]] = {}
+    for name, cell in blob.get("results", {}).items():
+        out[name] = {
+            "err": list(cell.get("err", [])),
+            "time": list(cell.get("time", [])),
+        }
+    return out
+
+
+def _write_json(
+    path: str,
+    meta: dict,
+    prior: Dict[str, Dict[str, List[float]]],
+    results: Dict[str, Dict[str, List[float]]],
+) -> None:
+    merged = dict(prior)
+    merged.update(results)
+    payload = {
+        "meta": meta,
+        "results": {
+            name: {"err": cell["err"], "time": cell["time"]}
+            for name, cell in merged.items()
+            if cell.get("err")
+        },
+    }
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
+
 def main() -> int:
     args = parse_args()
-    fits = args.fits if args.fits else FIT_BLOCK_ORDER
-    couplings = args.couplings if args.couplings else COUPLING_BLOCK_ORDER
+    fits = list(args.fits) if args.fits else list(FIT_BLOCK_ORDER)
+    if args.include_experimental:
+        for f in FIT_BLOCK_EXPERIMENTAL:
+            if f not in fits:
+                fits.append(f)
+    couplings = list(args.couplings) if args.couplings else list(COUPLING_BLOCK_ORDER)
     for f in fits:
         if f not in FIT_BLOCKS:
             raise SystemExit(
@@ -161,24 +223,62 @@ def main() -> int:
         seed = args.seed + r
         print(f"Generating problem seed={seed} (m={args.m}) ...", flush=True)
         t0 = time.perf_counter()
-        hmm, jpts, _data = make_problem(
+        hmm, jpts, _data, _jpt = make_problem(
             K=args.K, D=args.D, N=args.N, m=args.m,
             epsilon=args.epsilon, emission_spread=args.emission_spread,
             seed=seed,
             **jpt_cache_kwargs_from_args(args),
         )
-        # Cache hit/miss is handled inside make_problem (tests/output/jpt_cache).
+        # Cache hit/miss is handled inside make_problem (tests/output/data/jpt_cache).
         print(f"  ready in {time.perf_counter() - t0:.1f}s", flush=True)
         problems.append((seed, hmm, jpts))
+
+    merge_path = args.merge_json
+    if merge_path is None:
+        # Default: merge previous consolidated mild JSON if present.
+        cand = os.path.join(default_data_dir("analysis"), "coupled_combo_mild.json")
+        if os.path.isfile(cand):
+            merge_path = cand
+    prior = _load_merge(merge_path)
+    if prior:
+        print(f"Merged {len(prior)} prior combo cells from {merge_path}", flush=True)
 
     results: Dict[str, Dict[str, List[float]]] = {
         f"{f}+{c}": {"err": [], "time": []} for f, c in combos
     }
+    for name, cell in prior.items():
+        if name in results and len(cell["err"]) >= args.runs:
+            results[name] = {
+                "err": list(cell["err"][: args.runs]),
+                "time": list(cell["time"][: args.runs]),
+            }
+
     fails: List[str] = []
+    out_dir = default_data_dir("analysis")
+    os.makedirs(out_dir, exist_ok=True)
+    json_path = os.path.join(out_dir, "coupled_combo_mild.json")
+    meta = {
+        "K": args.K,
+        "D": args.D,
+        "N": args.N,
+        "m": args.m,
+        "epsilon": args.epsilon,
+        "emission_spread": args.emission_spread,
+        "max_iter": args.max_iter,
+        "runs": args.runs,
+        "align_reference": args.align_reference,
+        "seed": args.seed,
+    }
 
     for fit, coupling in combos:
         name = f"{fit}+{coupling}"
+        if len(results[name]["err"]) >= args.runs:
+            print(f"\n=== {name} === (skip, {len(results[name]['err'])} runs cached)",
+                  flush=True)
+            continue
         print(f"\n=== {name} ===", flush=True)
+        # Restart cell if partially filled.
+        results[name] = {"err": [], "time": []}
         for seed, hmm, jpts in problems:
             try:
                 err, elapsed = run_combo(
@@ -194,6 +294,9 @@ def main() -> int:
                 msg = f"{name} seed={seed}: {type(e).__name__}: {e}"
                 print(f"  FAIL {msg}", flush=True)
                 fails.append(msg)
+
+        # Checkpoint after each combo so kills don't lose progress.
+        _write_json(json_path, meta, prior, results)
 
     # Summary table (sorted by mean C_total)
     lines: List[str] = []
@@ -236,18 +339,21 @@ def main() -> int:
 
     out = args.output
     if out is None:
-        out_dir = default_output_dir("analysis")
-        os.makedirs(out_dir, exist_ok=True)
         out = os.path.join(out_dir, "coupled_combo_mild.txt")
+
+    meta_line = (
+        f"K={args.K} D={args.D} N={args.N} m={args.m} "
+        f"eps={args.epsilon} spread={args.emission_spread} "
+        f"max_iter={args.max_iter} runs={args.runs} "
+        f"align_reference={args.align_reference}"
+    )
     with open(out, "w", encoding="utf-8") as f:
-        f.write(
-            f"K={args.K} D={args.D} N={args.N} m={args.m} "
-            f"eps={args.epsilon} spread={args.emission_spread} "
-            f"max_iter={args.max_iter} runs={args.runs} "
-            f"align_reference={args.align_reference}\n\n"
-        )
+        f.write(meta_line + "\n\n")
         f.write(summary + "\n")
     print(f"\nWrote {out}")
+
+    _write_json(json_path, meta, prior, results)
+    print(f"Wrote {json_path}")
 
     if fails:
         print(f"\n{len(fails)} failures:")

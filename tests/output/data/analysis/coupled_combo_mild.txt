@@ -1,0 +1,19 @@
+K=4 D=30 N=5 m=1000000 eps=0.1 spread=2.0 max_iter=1000 runs=5 align_reference=prev_T
+
+========================================================================================
+combo                                     C_total mean±std        time mean±std (s)       n
+----------------------------------------------------------------------------------------
+hybrid+perm_joint                           0.0310 ±  0.0281         8.71 ±   4.34      5
+hybrid+em_bridge                            0.0312 ±  0.0277        26.76 ±   9.60      5
+hybrid+probe_consensus                      0.0362 ±  0.0394        13.11 ±   5.41      5
+hybrid+stacked_pinv                         0.0363 ±  0.0388         4.27 ±   2.89      5
+hybrid+stacked_mirror                       0.0364 ±  0.0389         5.22 ±   2.81      5
+hybrid+manifold_pg                          0.0374 ±  0.0409         6.10 ±   3.09      5
+hybrid+combined_form2                       0.0412 ±  0.0393         8.41 ±   2.98      5
+hybrid+struct_T                             0.0526 ±  0.0390         5.29 ±   3.32      5
+hybrid+soft_perm                            0.0814 ±  0.0969         5.40 ±   2.97      5
+hybrid+stacked_nnls                         0.0861 ±  0.1381         4.46 ±   2.20      5
+hybrid+soft_probe                           0.3479 ±  0.4446         6.93 ±   2.00      5
+----------------------------------------------------------------------------------------
+Best C_total: hybrid+perm_joint  (0.0310)
+Fastest:      hybrid+stacked_pinv  (4.27s)

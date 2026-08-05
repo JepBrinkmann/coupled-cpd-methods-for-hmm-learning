@@ -35,7 +35,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_RUNS,
     SWEEP_DEFAULT_TOL,
     configure_matplotlib,
-    default_output_dir,
+    default_data_dir, default_plot_dir, default_output_dir,
     plot_alpha_lambda_heatmap,
     print_alpha_lambda_table,
     resolve_sweep_values,
@@ -105,7 +105,9 @@ def _resolve_axis(
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("sweeps")
+    data_dir = args.output_dir or default_data_dir("sweeps")
+    plot_dir = default_plot_dir("sweeps")
+    out_dir = data_dir  # JSON / fits; figures use plot_dir
     os.makedirs(out_dir, exist_ok=True)
 
     alpha_values = _resolve_axis(
@@ -153,7 +155,7 @@ def main() -> None:
                 f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
                 f"runs={args.n_trials})"
             ),
-            save_path=os.path.join(out_dir, "sweep_alpha_lambda_structured.png"),
+            save_path=os.path.join(plot_dir, "sweep_alpha_lambda_structured.pdf"),
         )
 
 

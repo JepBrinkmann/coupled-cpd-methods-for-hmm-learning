@@ -1,0 +1,62 @@
+Combo stability screen
+runs/regime=3  max_iter=500  regimes=['mild', 'hard_spread', 'very_hard_spread', 'high_eps', 'low_m', 'more_states']
+
+combo                            mean    worst  std_reg  regimes→
+----------------------------------------------------------------------------------------------------
+
+# fit cpd_als
+1h   cpd_als+perm_joint             0.2889   0.7655   0.3150
+     mild=0.017 hard_spread=0.766 very_hard_spread=0.691 high_eps=0.161 low_m=0.079 more_states=0.019
+1b   cpd_als+stacked_nnls           0.3290   0.8217   0.3316  [panel default]
+     mild=0.017 hard_spread=0.753 very_hard_spread=0.822 high_eps=0.163 low_m=0.200 more_states=0.019
+1c   cpd_als+stacked_pinv           0.3323   0.8511   0.3360
+     mild=0.017 hard_spread=0.740 very_hard_spread=0.851 high_eps=0.165 low_m=0.201 more_states=0.019
+1f   cpd_als+combined_form2         0.3455   0.9189   0.3732
+     mild=0.025 hard_spread=0.815 very_hard_spread=0.919 high_eps=0.166 low_m=0.121 more_states=0.027
+1d   cpd_als+stacked_mirror         0.3540   0.8410   0.3352
+     mild=0.017 hard_spread=0.771 very_hard_spread=0.841 high_eps=0.165 low_m=0.310 more_states=0.019
+1e   cpd_als+manifold_pg            0.3815   0.7803   0.3263
+     mild=0.017 hard_spread=0.780 very_hard_spread=0.766 high_eps=0.170 low_m=0.536 more_states=0.019
+1a   cpd_als+soft_probe             0.3832   0.8036   0.2630
+     mild=0.150 hard_spread=0.648 very_hard_spread=0.804 high_eps=0.171 low_m=0.122 more_states=0.404
+1g   cpd_als+probe_consensus        0.4314   0.7274   0.2828
+     mild=0.017 hard_spread=0.727 very_hard_spread=0.692 high_eps=0.152 low_m=0.319 more_states=0.680
+  → overnight spares / panel check: 1h (perm_joint, mean=0.2889, worst=0.7655), 1b (stacked_nnls, mean=0.3290, worst=0.8217)
+
+# fit hybrid
+2b   hybrid+stacked_nnls            0.3603   0.9938   0.4028
+     mild=0.018 hard_spread=0.846 very_hard_spread=0.994 high_eps=0.204 low_m=0.080 more_states=0.020
+2d   hybrid+stacked_mirror          0.3654   0.9050   0.3779
+     mild=0.018 hard_spread=0.905 very_hard_spread=0.875 high_eps=0.158 low_m=0.216 more_states=0.020
+2h   hybrid+perm_joint              0.3729   0.9954   0.4036
+     mild=0.018 hard_spread=0.995 very_hard_spread=0.873 high_eps=0.209 low_m=0.123 more_states=0.020
+2e   hybrid+manifold_pg             0.3834   0.8717   0.3277
+     mild=0.018 hard_spread=0.792 very_hard_spread=0.872 high_eps=0.285 low_m=0.202 more_states=0.133
+2c   hybrid+stacked_pinv            0.3911   1.1138   0.4478  [panel default]
+     mild=0.018 hard_spread=0.912 very_hard_spread=1.114 high_eps=0.203 low_m=0.080 more_states=0.020
+2f   hybrid+combined_form2          0.4047   1.1171   0.4423
+     mild=0.025 hard_spread=0.920 very_hard_spread=1.117 high_eps=0.213 low_m=0.125 more_states=0.028
+2g   hybrid+probe_consensus         0.4741   1.0746   0.4042
+     mild=0.017 hard_spread=0.919 very_hard_spread=1.075 high_eps=0.178 low_m=0.124 more_states=0.531
+2a   hybrid+soft_probe              0.6805   1.0843   0.3570
+     mild=0.542 hard_spread=1.084 very_hard_spread=1.041 high_eps=0.231 low_m=0.249 more_states=0.935
+  → overnight spares / panel check: 2b (stacked_nnls, mean=0.3603, worst=0.9938), 2d (stacked_mirror, mean=0.3654, worst=0.9050)
+
+# fit cpd_als_extrap
+3b   cpd_als_extrap+stacked_nnls    0.3549   1.0141   0.3976
+     mild=0.017 hard_spread=0.791 very_hard_spread=1.014 high_eps=0.208 low_m=0.080 more_states=0.019
+3h   cpd_als_extrap+perm_joint      0.3635   1.0862   0.4087
+     mild=0.017 hard_spread=0.750 very_hard_spread=1.086 high_eps=0.105 low_m=0.204 more_states=0.019
+3f   cpd_als_extrap+combined_form2   0.4038   0.9324   0.3728
+     mild=0.020 hard_spread=0.911 very_hard_spread=0.932 high_eps=0.209 low_m=0.239 more_states=0.112
+3e   cpd_als_extrap+manifold_pg     0.4083   1.1702   0.4208
+     mild=0.017 hard_spread=0.754 very_hard_spread=1.170 high_eps=0.197 low_m=0.292 more_states=0.019
+3d   cpd_als_extrap+stacked_mirror   0.4263   0.9479   0.3766
+     mild=0.017 hard_spread=0.928 very_hard_spread=0.948 high_eps=0.202 low_m=0.361 more_states=0.102
+3g   cpd_als_extrap+probe_consensus   0.4299   1.1462   0.4517
+     mild=0.017 hard_spread=0.944 very_hard_spread=1.146 high_eps=0.117 low_m=0.336 more_states=0.019
+3c   cpd_als_extrap+stacked_pinv    0.4369   1.0316   0.4211  [panel default]
+     mild=0.017 hard_spread=1.032 very_hard_spread=1.015 high_eps=0.206 low_m=0.246 more_states=0.105
+3a   cpd_als_extrap+soft_probe      0.4950   1.1675   0.4406
+     mild=0.106 hard_spread=1.016 very_hard_spread=1.168 high_eps=0.130 low_m=0.447 more_states=0.103
+  → overnight spares / panel check: 3b (stacked_nnls, mean=0.3549, worst=1.0141), 3h (perm_joint, mean=0.3635, worst=1.0862)

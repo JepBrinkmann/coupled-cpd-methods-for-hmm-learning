@@ -52,7 +52,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_TOL,
     configure_matplotlib,
     cp_method_palette,
-    default_output_dir,
+    default_plot_dir, default_output_dir,
     make_problem,
     trial_errors,
     add_bw_cli_args, bw_kwargs_from_args, with_optional_bw,
@@ -146,7 +146,7 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
     )
     for s in bar:
         # One HMM + one JPT set per trial; all solvers see the same jpts/data.
-        hmm, jpts, data = make_problem(
+        hmm, jpts, data, _jpt = make_problem(
             K=args.K, D=args.D, N=args.N, m=args.m,
             epsilon=args.epsilon, emission_spread=args.emission_spread,
             seed=s,
@@ -250,8 +250,9 @@ def _plot_metric_side(
         patch_artist=True,
     )
     for patch, m in zip(bp["boxes"], methods):
-        patch.set_facecolor(palette[m])
-        patch.set_alpha(0.5)
+        from hmm_lib.utils.plot.style import pale_color
+        patch.set_facecolor(pale_color(palette[m], mix=0.55))
+        patch.set_alpha(0.78)
         patch.set_edgecolor(palette[m])
     for elt in ("whiskers", "caps", "medians"):
         for line in bp[elt]:
@@ -274,7 +275,8 @@ def _plot_metric_side(
             linestyle="none", marker=method_marker(m, i), markersize=4.5,
             color=palette[m], alpha=0.75, markeredgecolor="white",
             markeredgewidth=0.4, zorder=3,
-        )    if log_box_y:
+        )
+    if log_box_y:
         ax_box.set_yscale("log")
     ax_box.set_ylabel(box_ylabel)
     ax_box.set_title(box_title, fontsize=11, fontweight="bold")
@@ -377,7 +379,7 @@ def plot(
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    output_dir = args.output_dir or default_output_dir("analysis")
+    output_dir = args.output_dir or default_plot_dir("analysis")
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"Running {args.n_trials} trials  (same_seed={args.same_seed})")

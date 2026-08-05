@@ -27,7 +27,7 @@ Crash-safe checkpoint / resume (writes ``jpt_vs_samples.npz`` after every
 ``(trial, D)`` / ``(trial, σ_n)`` combo)::
 
     python -m tests.analysis.jpt_vs_samples --m-max 1e8 --n-points 20 --resume
-    python -m tests.analysis.jpt_vs_samples --replot-from tests/output/analysis/jpt_vs_samples.npz
+    python -m tests.analysis.jpt_vs_samples --replot-from tests/output/data/analysis/jpt_vs_samples.npz
 """
 
 from __future__ import annotations
@@ -58,7 +58,9 @@ from hmm_lib.utils.emissions.continuous import (
     state_signal_stds,
 )
 
-from tests.common.sweep_common import configure_matplotlib, default_output_dir
+from tests.common.sweep_common import (
+    configure_matplotlib, default_data_dir, default_plot_dir, default_output_dir,
+)
 
 Key = Union[int, float]
 
@@ -694,10 +696,12 @@ def main() -> None:
             noise_std_from_snr(args.signal_std, snr) for snr in snr_grid
         ]
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("analysis")
-    os.makedirs(out_dir, exist_ok=True)
-    results_path = args.checkpoint or os.path.join(out_dir, "jpt_vs_samples.npz")
-    plot_path = os.path.join(out_dir, "jpt_vs_samples.png")
+    data_dir = default_data_dir("analysis") if args.output_dir is None else args.output_dir
+    plot_dir = default_plot_dir("analysis") if args.output_dir is None else args.output_dir
+    os.makedirs(data_dir, exist_ok=True)
+    os.makedirs(plot_dir, exist_ok=True)
+    results_path = args.checkpoint or os.path.join(data_dir, "jpt_vs_samples.npz")
+    plot_path = os.path.join(plot_dir, "jpt_vs_samples.png")
 
     if args.replot_from:
         m_grid, abs_D, rel_D, abs_noise, rel_noise, meta = _load_results(

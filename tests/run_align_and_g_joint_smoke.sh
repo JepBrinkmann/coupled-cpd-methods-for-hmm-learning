@@ -4,8 +4,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OUT="$ROOT/tests/output/analysis"
-mkdir -p "$OUT"
+OUT="$ROOT/tests/output/data/analysis"
+mkdir -p "$OUT" "$ROOT/tests/output/plots/analysis"
 
 RUNS="${RUNS:-5}"
 M="${M:-1000000}"
@@ -29,7 +29,7 @@ echo "=== Side-by-side align summary ==="
 "$PYTHON" - <<'PY'
 from pathlib import Path
 import re
-out = Path("tests/output/analysis")
+out = Path("tests/output/data/analysis")
 row_re = re.compile(
     r"^(?P<fit>\w+)\+(?P<coup>\w+)\s+"
     r"(?P<em>[0-9.]+)\s*±\s*(?P<es>[0-9.]+)\s+"

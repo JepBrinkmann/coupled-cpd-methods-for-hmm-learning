@@ -66,7 +66,7 @@ from tests.analysis.jpt_vs_samples import (
     DEFAULT_SNR_VALUES,
     sample_states,
 )
-from tests.common.sweep_common import configure_matplotlib, default_output_dir
+from tests.common.sweep_common import configure_matplotlib, default_plot_dir, default_output_dir
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +350,7 @@ def print_table(snr_axis, err_dict, label: str) -> None:
 def main() -> None:
     args = parse_args()
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("analysis")
+    out_dir = args.output_dir or default_plot_dir("analysis")
     os.makedirs(out_dir, exist_ok=True)
 
     snr_axis, tensor_err, data_err = run(args)

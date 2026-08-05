@@ -43,7 +43,7 @@ from hmm_lib.utils.emissions.continuous import (
 from hmm_lib.utils.plot.figures import plot_jpt_noise_gallery
 
 from tests.analysis.jpt_vs_samples import format_snr_label, sample_states
-from tests.common.sweep_common import configure_matplotlib, default_output_dir
+from tests.common.sweep_common import configure_matplotlib, default_plot_dir, default_output_dir
 
 
 # High → low SNR (omit 10^{-2}: clean-sized bins clip mass to corners).
@@ -162,7 +162,7 @@ def main() -> None:
     if args.signal_std is None:
         args.signal_std = default_signal_std(args.K)
     configure_matplotlib()
-    out_dir = args.output_dir or default_output_dir("analysis")
+    out_dir = args.output_dir or default_plot_dir("analysis")
     os.makedirs(out_dir, exist_ok=True)
     save_path = os.path.join(out_dir, "jpt_noise_tensors.png")
 

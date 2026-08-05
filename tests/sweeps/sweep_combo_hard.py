@@ -42,7 +42,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_MAX_ITER,
     SWEEP_DEFAULT_N,
     SWEEP_DEFAULT_TOL,
-    default_output_dir,
+    default_data_dir, default_plot_dir, default_output_dir,
     make_problem,
 )
 from tests.sweeps.sweep_noise import make_noise_problem
@@ -58,14 +58,14 @@ PROMISING_COMBOS: List[Tuple[str, str]] = [
     ("cpd_als", "combined_form2"),   # 1f
     ("hybrid", "soft_probe"),        # 4a
     ("hybrid", "stacked_nnls"),      # 4b
-    ("hybrid", "stacked_pinv"),      # 4c
+    ("hybrid", "stacked_pinv"),      # 2c
     ("hybrid", "stacked_mirror"),    # 4d
     ("hybrid", "combined_form2"),    # 4f
     ("cpd_als_delay", "stacked_nnls"),  # 2b — may help hard O
     ("bcd", "stacked_nnls"),         # 3b — best bcd coupling on mild
     ("cpd_als_extrap", "soft_probe"),      # 6a
     ("cpd_als_extrap", "stacked_nnls"),    # 6b
-    ("cpd_als_extrap", "stacked_pinv"),    # 6c
+    ("cpd_als_extrap", "stacked_pinv"),    # 3c
     ("cpd_als_extrap", "stacked_mirror"),  # 6d
     ("cpd_als_extrap", "manifold_pg"),     # 6e
     ("cpd_als_extrap", "combined_form2"),  # 6f
@@ -113,7 +113,7 @@ def main() -> int:
     args = parse_args()
     out_path = Path(
         args.output
-        or os.path.join(default_output_dir("sweeps"), "sweep_combo_hard.json")
+        or os.path.join(default_data_dir("sweeps"), "sweep_combo_hard.json")
     )
 
     results: Dict = {
@@ -165,14 +165,14 @@ def main() -> int:
 
                 if axis_name == "spread":
                     spread = float(v)
-                    hmm, jpts, _ = make_problem(
+                    hmm, jpts, _, _jpt = make_problem(
                         K=K, D=SWEEP_DEFAULT_D, N=SWEEP_DEFAULT_N, m=args.m,
                         epsilon=SWEEP_DEFAULT_EPSILON, emission_spread=spread,
                         seed=seed,
                     )
                 elif axis_name == "states":
                     K = int(v)
-                    hmm, jpts, _ = make_problem(
+                    hmm, jpts, _, _jpt = make_problem(
                         K=K, D=SWEEP_DEFAULT_D, N=SWEEP_DEFAULT_N, m=args.m,
                         epsilon=SWEEP_DEFAULT_EPSILON, emission_spread=spread,
                         seed=seed,
