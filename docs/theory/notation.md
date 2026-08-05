@@ -19,7 +19,7 @@ Symbols used throughout the documentation and in `hmm_lib`.
 |--------|-------|---------|
 | $T$ | $K\times K$ | Transition matrix, **column-stochastic**: $`T_{ij}=P(X_{t+1}=i\mid X_t=j)`$ |
 | $O^{(n)}$ | $D\times K$ | Emission matrix, channel $n$: $`O^{(n)}_{dk}=P(Y_t^{(n)}=d\mid X_t=k)`$ |
-| $\pi$ | $K$ | Stationary distribution: $\pi=T\pi$, $\mathbf{1}^\top\pi=1$ |
+| $\pi$ | $K$ | State law at time $t-1$; **stationary throughout the library**: $\pi=T\pi$, $\mathbf{1}^\top\pi=1$ |
 | $`X_t`$ | $\{1,\ldots,K\}$ | Hidden state at time $t$ |
 | $`Y_t^{(n)}`$ | $\{1,\ldots,D\}$ | Observation on channel $n$ at time $t$ |
 
@@ -27,6 +27,13 @@ Symbols used throughout the documentation and in `hmm_lib`.
 is a probability vector. Dynamics act as `T @ pi` in NumPy. The thesis PDF
 occasionally prints the row-stochastic identity $\pi^\top T=\pi^\top$; that
 does not match this library’s $T$. See [HMM](hmm.md).
+
+**$\pi$ is stationary in practice.** `HMM.random` and `HMM.from_matrices`
+set $\pi=\mathrm{stationary}(T)$ when no $\pi$ is supplied, and every
+coupled solver recomputes `state.pi = _stationary(T)` after each shared-$T$
+update. So although Form 2 is derived for a general time-$(t-1)$ law
+$\pi$ (weights $\lambda=T\pi$), the two coincide everywhere in this
+codebase.
 
 ---
 
@@ -62,13 +69,16 @@ $^{(m)}\underline{\mathbf{P}}^{(1)},\ldots,^{(m)}\underline{\mathbf{P}}^{(N)}$.
 ```math
 ^{\infty}\underline{\mathbf{P}}^{(n)}
 \;=\;
-[\![\pi;\, A^{(n)}, B^{(n)}, C^{(n)}]\!]
+[\![T\pi;\, A^{(n)}, B^{(n)}, C^{(n)}]\!]
 \quad\text{(Form 2)},
 \qquad
 \widehat{\underline{\mathbf{P}}}^{(n)}
 \;=\;
-[\![\hat\pi;\, \hat A^{(n)}, \hat B^{(n)}, \hat C^{(n)}]\!].
+[\![\hat T\hat\pi;\, \hat A^{(n)}, \hat B^{(n)}, \hat C^{(n)}]\!].
 ```
+
+With stationary $\pi$ (always, here) the weights are just $\pi$ and
+$\hat\pi$.
 
 $^{(m)}\underline{\mathbf{P}}$ is **not** constrained to HMM form;
 $^{\infty}\underline{\mathbf{P}}$ and $\widehat{\underline{\mathbf{P}}}$ are
@@ -96,7 +106,7 @@ Weighted CP model of a JPT:
 A_{:k}\otimes B_{:k}\otimes C_{:k},
 ```
 
-with $\lambda=\pi$ and structural maps
+with $\lambda=T\pi$ (equal to $\pi$ under stationarity) and structural maps
 
 ```math
 B = O,\qquad
@@ -104,9 +114,10 @@ C = O T,\qquad
 A = O\,\mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1}.
 ```
 
-Here $`A[a,k]=P(Y_{t-1}=a\mid X_t=k)`$. Reconstructing a probability JPT
-requires $\lambda=\pi$ together with this $A$; using $\lambda=\mathbf{1}$
-with Form-2 $A$ is inconsistent. Details: [CPD](cpd.md).
+Here $`A[a,k]=P(Y_{t-1}=a\mid X_t=k)`$ under $`X_{t-1}\sim\pi`$.
+Reconstructing a probability JPT requires $\lambda=T\pi$ together with
+this $A$; using $\lambda=\mathbf{1}$ with Form-2 $A$ is inconsistent.
+Details: [CPD](cpd.md).
 
 ---
 
@@ -121,7 +132,7 @@ with Form-2 $A$ is inconsistent. Details: [CPD](cpd.md).
 | $`\sigma_{\mathrm{eff}}`$ | $`\sqrt{\sigma_{\mathrm{sig}}^2+\sigma_n^2}`$ |
 | $\kappa$ | $`\sigma_{\mathrm{sig}}/\Delta\mu`$ |
 | $\phi(O)$ | Frobenius column-overlap score of $O$ |
-| `emission_spread` | Discrete width dial in `HMM.random` (fixed evenly spaced means) |
+| `emission_spread` | Discrete width dial in `HMM.random` (evenly spaced centres, **jittered** means and widths) |
 
 See [emission geometry](emission_difficulty.md).
 
@@ -164,5 +175,7 @@ C(O)=\frac{1}{N}\sum_n\frac{\|O^{(n)}-\widehat{O}^{(n)}\|_F}{\|O^{(n)}\|_F},
 C_{\mathrm{total}}=C(T)+C(O).
 ```
 
-Reported after state-label alignment. See [norms](../math/norms.md) and
+Reported **after state-label alignment**, which is the caller’s job:
+`hmm_error` does not permute anything, so run `align_fit_result(result,
+true_hmm)` first. See [norms](../math/norms.md) and
 [permutation matching](../permutation_matching.md).

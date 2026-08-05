@@ -1,22 +1,30 @@
 # Solvers overview
 
 **Two ways to learn the multivariate HMM:** fit third-order moments
-(JPTs) with **CP-ALS** or **Form-2 BCD**, or maximise sequence
-likelihood with Baum–Welch. The codebase lives under
-`hmm_lib/solvers/cpd/`, but not everything there is CPD — the hard BCD
-solvers are block coordinate descent on $(O,T,\pi)$ with Form-2
-structure, not rank-$K$ tensor factorization with free factors.
+(JPTs) with a **fit × coupling** combo, or maximise sequence likelihood
+with Baum–Welch.
 
-Within the JPT family, **coupled** methods differ by (1) the **fit
-block** (how $A,O,C$ are updated against $\widehat{P}^{(n)}$) and (2) the
-**coupling block** (how a shared $T$ is imposed). IDs: fit **1–5**,
-coupling **a–f**. Full matrix, package layout, and staged experiments:
-[combo taxonomy](combo_taxonomy.md). Uncoupled CPD and Baum–Welch stay
-outside that framework.
+Coupled JPT solvers are built from two structurally independent axes
+(independent in *composition* — several hyperparameters are still shared,
+see [combo taxonomy](combo_taxonomy.md)):
 
-Code: [`hmm_lib/solvers/`](../../hmm_lib/solvers/).
+| Axis | Role | Competitive IDs |
+|------|------|-----------------|
+| **Fit block** | Update $(A,O,C)$ against $^{(m)}\underline{\mathbf{P}}^{(n)}$ | **1–3** |
+| **Coupling block** | Align channels; impose shared $T$ (and $\pi$) | **a–h** |
 
-Soft Coupled CPD is the paper baseline
+**Frozen:** fit **1** = als (`cpd_als`), coupling **a** = soft.
+Combo ID `{fit}{coupling}` (e.g. **`1a`**, **`2c`**, **`3c`**). Full
+matrix: [combo taxonomy](combo_taxonomy.md). Math: [fit blocks](fit_blocks.md),
+[coupling blocks](coupling_blocks.md).
+
+`UncoupledCPD` and `BaumWelch` stay **outside** that grid. Demoted
+fits/couplings remain constructible as experimental registry keys.
+
+Code: [`hmm_lib/solvers/`](../../hmm_lib/solvers/),
+registry [`hmm_lib/solvers/coupled/registry.py`](../../hmm_lib/solvers/coupled/registry.py).
+
+Soft Coupled CPD (**`1a`**) is the paper baseline
 ([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)).
 Multistream Baum–Welch follows product-emission EM
 ([Baggenstoss, 2001](../references.md#ref-baggenstoss2001)).
@@ -27,12 +35,8 @@ Multistream Baum–Welch follows product-emission EM
 
 | Family | Input | Output |
 |--------|-------|--------|
-| JPT-based (CP-ALS or Form-2 BCD) | list of empirical JPTs $^{(m)}\underline{\mathbf{P}}^{(n)}$ of shape $(D,D,D)$ | `FitResult` with $(\hat T,\{\hat O^{(n)}\},\hat\pi)$ |
+| JPT-based (fit × coupling / Uncoupled) | list of $^{(m)}\underline{\mathbf{P}}^{(n)}$ of shape $(D,D,D)$ | `FitResult` with $(\hat T,\{\hat O^{(n)}\},\hat\pi)$ |
 | Baum–Welch | raw multi-channel sequences | same `FitResult` |
-
-All methods target the same parameter space; they differ in loss and in
-how $T$ is coupled. Evaluation uses permutation-aligned relative
-Frobenius error ([norms](../math/norms.md)).
 
 ---
 
@@ -41,150 +45,77 @@ Frobenius error ([norms](../math/norms.md)).
 ```
 sequences / JPTs
     │
-    ├─ BaumWelch ──────────────── classical EM (not JPT tensor fit)
-    │     default: multistream (shared T, product emissions)
+    ├─ BaumWelch ──────────────── classical EM (not a JPT tensor fit)
     │
     └─ JPT-based
+         ├─ UncoupledCPD
          │
-         ├─ CP-ALS family  (true CPD: free A,B,C persisted across iters)
-         │    ├─ UncoupledCPD ──────── no shared T during fit
-         │    ├─ CoupledCPD ────────── soft shared T (α-blend + average)
-         │    └─ Coupled_ALS_NNLS_CPD  soft factors, joint NNLS for T
-         │
-         ├─ Structured_BCD_CPD ────── hybrid (see below)
-         │
-         └─ Form-2 BCD family  (NOT CPD: store O,T,π; A,C derived)
-              ├─ PINV_BCD_CPD       T ← stacked pseudoinverse
-              ├─ NNLS_BCD_CPD       T ← stacked nonnegative LS
-              └─ Mirror_BCD_CPD     O/T ← mirror descent (+ LS mix)
+         └─ Coupled combos ────── make_named_solver("1a") / make_solver(…)
+              │
+              ├─ Fit 1 als | 2 struct | 3 extrap
+              └─ Coupling a soft | b nnls | c pinv | d mirror | e manifold
+                                 | f form2 | g consensus | h perm_joint
+
+Experimental blocks (registry keys only, no ID) — two separate lists:
+
+  fits:      delayed, bcd, joint, moment_em, cyclic, form2_mm
+  couplings: soft_perm, struct_T, em_bridge
+
+Any fit pairs with any coupling: `make_solver("bcd", "stacked_nnls", …)`
+and `make_solver("cpd_als", "em_bridge", …)` are both valid. There is no
+experimental-only cross product.
 ```
 
-**CP-ALS vs Form-2 BCD.** CP-ALS treats $\widehat{P}^{(n)}$ as a
-rank-$K$ CP decomposition with **independent** factor matrices
-$A^{(n)},B^{(n)},C^{(n)}$ updated by alternating least squares on
-mode-1/2/3 unfoldings and **kept across outer iterations**. Form-2 BCD
-never keeps free $A,C$: it stores $(O^{(n)},T,\pi)$, sets
-$A^{(n)}=\mathrm{Form2}(O^{(n)},T,\pi)$ and $C^{(n)}=O^{(n)}T$ by
-construction, and alternates LS blocks on $O^{(n)}$ and $T$. That is
-**not** multilinear CP. The code reuses `als_update` as a matrix LS
-helper, but Form-2 BCD never touches $P_{(1)}$.
+**Fit mechanisms (competitive).**
 
-**Structured_BCD** sits between them: like Form-2 BCD it only
-**stores** $(O,T,\pi)$, and its $T$ block is identical to NNLS_BCD
-($C_{\mathrm{hat}}$ from $P_{(3)}$, stacked NNLS). But its $O$ block
-is Coupled-style: ephemeral $A,C$ get $\alpha$-blended ALS updates on
-$P_{(1)}$ and $P_{(3)}$ before the mode-2 update of $B=O$. So it uses
-all three unfoldings in the fit block, without being free-factor CPD.
+| Mechanism | Fits | Multilinear CP? |
+|-----------|------|-----------------|
+| **CP-ALS** | **1**, **3** | yes |
+| **Hybrid** | **2** struct | hybrid |
+
+**Coupling.** Soft (**a**) averages probes; **b–f** / **h** stacked or
+alternating shared-$T$; **g** consensus trim-and-average. Default
+alignment reference: previous shared $T$. Every block ends with
+$\pi\leftarrow\mathrm{stationary}(T)$.
 
 ---
 
-## Two operational blocks
+## Named combos (preferred IDs)
 
-Every JPT-based solver alternates two kinds of work
-([combo taxonomy](combo_taxonomy.md#naming)):
+| ID | Legend | Legacy class | Notes |
+|----|--------|--------------|-------|
+| **1a** | als/soft | `CoupledCPD` | Paper soft baseline (**frozen**) |
+| **1b** | als/nnls | `Coupled_ALS_NNLS_CPD` | Soft ALS + stacked NNLS $T$ |
+| **2b** | struct/nnls | `Structured_BCD_CPD` | Hybrid + NNLS |
+| **2c** | struct/pinv | — | Strong mild/spread pick |
+| **3c** | extrap/pinv | — | Extrapolated ALS + pinv |
+| `Uncoupled` | — | `UncoupledCPD` | Standalone |
+| `BW_multistream` | — | `BaumWelch` | Standalone EM |
 
-| Block | What it does | Also called |
-|-------|--------------|-------------|
-| **Fit block** | Update emissions / factors against $\widehat{P}^{(n)}$ | CP-ALS or $O$ update — [math](fit_blocks.md) |
-| **Coupling block** | Impose (or recover) a **shared** $T$, align channel labels, set $\pi$ | formerly “T block” — [math](coupling_blocks.md) |
+BCD legacy classes (`PINV_BCD`, …) are **experimental** (registry
+`bcd+stacked_*`); see [hard_bcd](hard_bcd.md). Note **`3c`** means
+extrap/pinv in v2 — it is *not* PINV_BCD, which is what a same-named key
+in pre-v2 data would have meant.
 
-The **fit block** splits into two genuinely different mechanisms:
+Promising panel: `Uncoupled, 1a, 1b, 2c, 3c`
+([promising plan](promising_sweep_plan.md)).
 
-| Mechanism | Variables stored | Unfoldings used | Multilinear CP? |
-|-----------|------------------|-----------------|-----------------|
-| **CP-ALS** | free $A,B,C,\lambda$ | $P_{(1)},P_{(2)},P_{(3)}$ — all three modes | yes |
-| **Form-2 BCD** | $O,T,\pi$; $A,C$ derived each step | $P_{(2)}$ for $O$; $P_{(3)}$ only to build $C_{\mathrm{hat}}$ targets for $T$ | **no** |
+```python
+from hmm_lib.solvers.coupled.registry import make_named_solver
 
-**Do hard BCD solvers differ only in the $T$ block?** Within Form-2 BCD
-(PINV / NNLS / Mirror), yes — they share the same $O$ block and differ
-only in how the stacked $C_{\mathrm{hat}}\approx OT$ system is solved.
-But Form-2 BCD as a whole is a **different fit mechanism** from CP-ALS,
-not a different $T$ coupler on the same CPD loop.
-
-**Do Form-2 BCD methods “do CPD”?** No. They minimize JPT reconstruction
-error under Form-2 structure, but they do not maintain or alternate free
-CP factors. $A$ and $C$ are **computed** from $(O,T,\pi)$; only $O$ is
-optimized in the fit block (via a mode-2 LS step on $P_{(2)}$). The
-$T$ block runs a separate mode-3 LS to get $C_{\mathrm{hat}}^{(n)}$,
-then solves for $T$ — again not a CP mode update.
-
-$\pi$ is always $\mathrm{stationary}(T)$ in coupled / hard loops.
-Uncoupled CP-ALS recovers per-channel $\pi^{(n)}$ from $\lambda^{(n)}$,
-then averages after alignment.
-
-### Per-method breakdown
-
-| Method | Fit block | $T$ / $\pi$ / permutation block |
-|--------|-----------|----------------------------------|
-| **`UncoupledCPD`** | **CP-ALS:** independent mode-1/2/3 updates on free $(A,B,C,\lambda)$ per channel. | **Post-hoc:** Form-2 inversion; align; average $T^{(n)}\to\hat T$. |
-| **`CoupledCPD`** | **CP-ALS + $\alpha$-structure:** ALS on $A,B,C$ with $A,C$ blended toward Form-2 given current $T$. | **Soft:** $T^{(n)}\leftarrow\mathrm{pinv}(B^{(n)})C^{(n)}$; align; $\rho$-momentum average; $\pi\leftarrow\mathrm{stationary}(T)$. |
-| **`Coupled_ALS_NNLS_CPD`** | **Same CP-ALS block as CoupledCPD.** | **Hard:** stacked NNLS on $(B_{\mathrm{stack}},C_{\mathrm{stack}})$; optional $\rho$, $\lambda_T$; $\pi\leftarrow\mathrm{stationary}(T)$. |
-| **`PINV_BCD_CPD`** | **Form-2 BCD on $O$:** $A=\mathrm{Form2}(O,T,\pi)$, $C=OT$ fixed; mode-2 LS on $P_{(2)}$ for $O^{(n)}$ only. No $P_{(1)}$. | **Hard:** align; $C_{\mathrm{hat}}^{(n)}\leftarrow$ mode-3 LS on $P_{(3)}$; $T\leftarrow\mathrm{pinv}(O_{\mathrm{stack}})\,C_{\mathrm{stack}}$; $\pi\leftarrow\mathrm{stationary}(T)$. |
-| **`NNLS_BCD_CPD`** | **Same Form-2 BCD on $O$** as PINV. | **Hard:** same $C_{\mathrm{hat}}$; stacked NNLS; align by $C$; $\pi\leftarrow\mathrm{stationary}(T)$. |
-| **`Mirror_BCD_CPD`** | **Form-2 BCD on $O$**, LS + mirror mix on $P_{(2)}$. | **Hard:** mirror + LS on stacked $(O,C_{\mathrm{hat}})$; align by $C$; $\pi\leftarrow\mathrm{stationary}(T)$. |
-| **`Structured_BCD_CPD`** | **Hybrid:** stores only $O$; ephemeral $A,C$ get $\alpha$-blended ALS on $P_{(1)},P_{(3)}$ then mode-2 ALS for $B=O$ on $P_{(2)}$. | **Hard (same as NNLS_BCD):** $C_{\mathrm{hat}}$ from $P_{(3)}$; stacked NNLS; align; $\pi\leftarrow\mathrm{stationary}(T)$. |
-
-**Form-2 BCD variants (PINV / NNLS / Mirror)** — same $O$ block, different
-$T$-block solver:
-
-| | $T$ update |
-|--|-----------|
-| PINV | closed-form stacked pseudoinverse |
-| NNLS | stacked nonnegative LS (per column) |
-| Mirror | LS proposal + mirror descent on simplex columns |
-
-**CP-ALS vs Form-2 BCD vs Structured — quick contrast**
-
-```
-CP-ALS (Uncoupled, Coupled, ALS+NNLS):
-  persist free A, B, C  →  ALS on P_(1), P_(2), P_(3)
-
-Form-2 BCD (PINV, NNLS, Mirror):
-  store O, T, π  →  derive A, C  →  LS on P_(2) for O only
-                 →  LS on P_(3) for C_hat  →  solve for T
-
-Structured_BCD (hybrid):
-  store O, T, π  →  ephemeral A,C via α-ALS on P_(1),P_(3)
-                 →  LS on P_(2) for O
-                 →  T block = NNLS_BCD (C_hat, stacked NNLS)
+make_named_solver("1b", K=4, max_iter=500).fit(jpts)
+make_named_solver("bcd+stacked_pinv", K=4).fit(jpts)   # experimental
 ```
 
 ---
 
 ## What they optimize
 
-Let
-$`\underline{\mathbf{P}}^{(n)}(O^{(n)},T,\pi)=[\![\pi; A^{(n)}, O^{(n)}, O^{(n)}T]\!]`$
-be the Form-2 reconstruction map ([CPD](../theory/cpd.md)). At
-convergence this is written $\widehat{\underline{\mathbf{P}}}^{(n)}$.
-
 | Family | Coupling of $T$ | Typical goal |
 |--------|-----------------|--------------|
-| CP-ALS (uncoupled) | none until post-hoc reconcile | per-channel $`\min\|{}^{(m)}\underline{\mathbf{P}}^{(n)}-[\![\lambda;A,B,C]\!]\|_F`$ |
-| CP-ALS (soft / hybrid) | soft average or joint NNLS on factors | same + pull toward Form-2 / shared $T$ |
-| Form-2 BCD | one $T$ every outer iter | $`\sum_n\|{}^{(m)}\underline{\mathbf{P}}^{(n)}-\underline{\mathbf{P}}^{(n)}(O^{(n)},T,\pi)\|_F`$ under shared $T$ |
-| Baum–Welch | hard (EM) | maximize $`P(Y_{1:m}^{(1:N)})`$ — **not** a JPT loss |
-
-JPT methods never see the full path likelihood; BW never builds a JPT fit.
-
----
-
-## Comparison table
-
-See [Two operational blocks](#two-operational-blocks) and
-[combo taxonomy](combo_taxonomy.md) for the fit × coupling split.
-Summary:
-
-| Method | Fit block | Shared $T$ block | Page |
-|--------|-----------|------------------|------|
-| `UncoupledCPD` | CP-ALS (all modes) / channel | reconcile after fit | [uncoupled](uncoupled.md) |
-| `CoupledCPD` | CP-ALS + soft $\alpha$ on $A,C$ | soft average of pinv probes | [coupled](coupled.md) |
-| `Coupled_ALS_NNLS_CPD` | CP-ALS + soft $\alpha$ (same as coupled) | hard stacked NNLS | [als+nnls](coupled_als_nnls.md) |
-| `PINV_BCD_CPD` | Form-2 BCD: $P_{(2)}$ only for $O$ | hard stacked pinv | [hard BCD](hard_bcd.md) |
-| `NNLS_BCD_CPD` | Form-2 BCD: $P_{(2)}$ only for $O$ | hard stacked NNLS | [hard BCD](hard_bcd.md) |
-| `Mirror_BCD_CPD` | Form-2 BCD: $P_{(2)}$ + mirror | hard stacked mirror/LS | [hard BCD](hard_bcd.md) |
-| `Structured_BCD_CPD` | hybrid: α-ALS on ephemeral $A,C$; store $O$ | hard stacked NNLS ($C_{\mathrm{hat}}$) | [structured](structured.md) |
-| `BaumWelch` (`multistream`) | *(none — sequence EM)* | hard EM M-step | [BW](baum_welch.md) |
+| Uncoupled CP-ALS | none until post-hoc | per-channel CP residual |
+| Coupled fit × coupling | soft or stacked / consensus | same under shared $T$ |
+| Baum–Welch | hard (EM) | sequence likelihood |
 
 ---
 
@@ -192,44 +123,35 @@ Summary:
 
 | Situation | Prefer |
 |-----------|--------|
-| Baseline without coupling | `UncoupledCPD` |
-| Paper soft method / mild regimes | `CoupledCPD` |
-| Soft factors but want a joint $T$ LS | `Coupled_ALS_NNLS_CPD` |
-| Hard shared $T$, fast closed form | `PINV_BCD_CPD` (Form-2 BCD) |
-| Hard $T$ with nonnegativity in the LS step | `NNLS_BCD_CPD` (Form-2 BCD) |
-| Simplex-native updates, LS/MD blend | `Mirror_BCD_CPD` (Form-2 BCD) |
-| Hybrid: Coupled-style $O$ block + hard NNLS $T$ | `Structured_BCD_CPD` |
-| Fair classical likelihood baseline | `BaumWelch(mode="multistream")` |
-
-**Rule of thumb.** With well-separated emissions (low $\phi$, high
-`emission_spread`) and large $m$, uncoupled ≈ coupled. When emissions
-overlap, sharing $T$ helps; Form-2 BCD and structured CP-ALS often win in
-that regime ([emission geometry](../theory/emission_difficulty.md)).
-Notebooks: `03_solvers`, plus `notebooks/experiments/` for difficulty axes.
+| Baseline without coupling | `Uncoupled` |
+| Paper soft method / mild regimes | **1a** (als/soft) |
+| Soft ALS + joint $T$ LS | **1b** (als/nnls) |
+| Hybrid emissions + fast shared $T$ | **2c** (struct/pinv) |
+| ALS with $T$-momentum + pinv | **3c** (extrap/pinv) |
+| Fair classical likelihood baseline | `BW_multistream` |
 
 ---
 
 ## Shared algorithmic pieces
 
-Regardless of solver, the same building blocks recur:
-
 | Piece | Role | Doc |
 |-------|------|-----|
-| Form 2 | $A,B,C$ ↔ $(O,T,\pi)$ | [CPD](../theory/cpd.md) |
+| Form 2 | $A,O,C$ ↔ $(O,T,\pi)$ | [CPD](../theory/cpd.md) |
 | ALS update | mode-$n$ least squares | [tensor ops](../math/tensor_ops.md) |
 | $\psi$ | column-stochastic projection | [projections](../math/projections.md) |
-| $T$-matching | align channel labels via $T\mapsto PTP^\top$ | [permutation](../permutation_matching.md) |
-| $\alpha$-blend | soft ALS vs structure | [CoupledCPD](coupled.md) |
-| Stacked $C\approx OT$ | joint $T$ least squares | [hard BCD](hard_bcd.md) |
+| $T$-matching | align via $T\mapsto PTP^\top$ | [permutation](../permutation_matching.md) |
+| $\alpha$-blend | soft ALS vs structure | [fit 1](fit_blocks.md) / [1a](coupled.md) |
+| Stacked $C\approx OT$ | joint $T$ least squares | [coupling b–d](coupling_blocks.md) |
 
-Common hyperparameters: $\alpha$ (structure blend), $\rho$ (momentum on
-$T$), $`\lambda_T`$ (shrink toward $`I_K`$), $\varepsilon$ (stickiness of
-synthetic $T$). See [notation](../theory/notation.md).
+Common hyperparameters: $\alpha$ (fits), $\rho$ (couplings **a**/**g**
+only), $\lambda_T$, `momentum_beta` (fit **3** *and* coupling **b**),
+`align_reference`. See [notation](../theory/notation.md). Two fields on
+`SolverParams` are legacy-only and do nothing in the composable driver:
+`align_freq` and `channel_weights`.
 
 ---
 
 ## Common output: `FitResult`
 
 Every solver returns a [`FitResult`](../usage/api.md#fitresult) with
-`T`, `O`, `pi`, iteration counts, optional `loss_history` /
-`jpt_recon_history`, and `.to_hmm()`.
+`T`, `O`, `pi`, iteration counts, optional history, and `.to_hmm()`.

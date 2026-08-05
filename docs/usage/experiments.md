@@ -14,8 +14,11 @@ Full command list: [`tests/README.md`](../../tests/README.md).
 python tests/demos/test_pipeline.py --save
 ```
 
-Notebook twin: `tests/demos/demo_pipeline.ipynb`.  
+Panel: `Uncoupled`, `1a`, `1b`, `2c`, `3c` (+ BW). Notebook twin:
+`tests/demos/demo_pipeline.ipynb`.  
 Fit-vs-truth PNGs: [`notebooks/gallery/fit_vs_truth/`](../../notebooks/gallery/fit_vs_truth/README.md).
+
+Taxonomy: [`docs/solvers/combo_taxonomy.md`](../solvers/combo_taxonomy.md).
 
 ---
 

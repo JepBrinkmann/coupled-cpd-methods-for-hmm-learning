@@ -1,4 +1,8 @@
-# CoupledCPD (paper method)
+# CoupledCPD (paper method) — combo **1a** (als/soft)
+
+**Taxonomy:** fit **1** `cpd_als` × coupling **a** `soft_probe`
+([combo taxonomy](combo_taxonomy.md)). Prefer
+`make_named_solver("1a", …)` in new code.
 
 **Soft coupling of channels through a shared transition matrix.**
 Each channel runs ALS on its JPT; factors are $\alpha$-blended toward
@@ -6,7 +10,10 @@ Form-2 HMM structure; a single $T$ is maintained as a momentum average
 of per-channel probes. This is the main soft method of
 ([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)).
 
-Code: [`hmm_lib/solvers/cpd/coupled.py`](../../hmm_lib/solvers/cpd/coupled.py).
+Code: legacy shim
+[`hmm_lib/solvers/cpd/`](../../hmm_lib/solvers/cpd/) →
+`JPTSolver(fit=cpd_als, coupling=soft_probe)`.
+Math: [fit 1](fit_blocks.md), [coupling a](coupling_blocks.md).
 
 ---
 
@@ -26,8 +33,23 @@ and keeping one $T$ via averaging (not a stacked least-squares solve).
 Logged reconstruction uses Form-2 JPTs from the current
 $(O^{(n)},T,\pi)$.
 
-Good default for mild / medium emission overlap. For harder regimes,
-try hard BCD or structured variants ([overview](overview.md)).
+The three relations above are **targets**, not identities: the fit block
+blends toward them with weight $1-\alpha$ and never writes $C\leftarrow OT$
+outright. That distinction matters because the stacked couplings solve
+for $T$ from the $C\approx OT$ residual, which would be vacuous if the
+fit had already enforced it exactly (see
+[fit blocks](fit_blocks.md#bcd-short-bcd--experimental)).
+
+$\pi$ is always $\mathrm{stationary}(T)$ — this method never estimates it
+from CP weights.
+
+Good default for mild / medium emission overlap. **1a** is the weakest
+cell in its own row on the mild panel ($0.105$ vs $0.027$ for **1b**);
+it is kept as the paper baseline, not as the recommended pick. For
+stronger couplings under the same fit, see
+[ALS+NNLS](coupled_als_nnls.md) (**1b**) or **1c**–**1h**
+([overview](overview.md)). The experimental `bcd` family is *not* the
+step up it used to be described as ([hard_bcd](hard_bcd.md)).
 
 ---
 
@@ -77,7 +99,8 @@ T^{(n)}
 
 Match each $T^{(n)}$ to a reference labelling
 ([permutation matching](../permutation_matching.md)); permute $O^{(n)}$
-(and factors) to follow.
+(and factors) to follow. The default reference is the **previous shared
+$T$** (`align_reference="prev_T"`), not channel 0.
 
 ### 4. Shared $T$ via $\rho$-momentum average
 
@@ -107,7 +130,9 @@ Default $\rho=0.85$. Then $\pi\leftarrow\mathrm{stationary}(T)$.
 
 **Soft** means: $T$ is not the solution of a stacked
 $`\min_T\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_F`$ each iteration
-(contrast [ALS+NNLS](coupled_als_nnls.md) and [hard BCD](hard_bcd.md)).
+(contrast [ALS+NNLS](coupled_als_nnls.md) and the experimental
+[Form-2 BCD](hard_bcd.md)). It refers to the **coupling** axis only —
+fit **1** is equally "soft" under every coupling in **b**–**h**.
 
 ---
 

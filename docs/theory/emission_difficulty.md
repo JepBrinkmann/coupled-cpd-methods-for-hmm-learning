@@ -14,8 +14,9 @@ Code:
 - Discrete random HMM:
   [`HMM.random`](../../hmm_lib/core/hmm/model.py)
 - Overlap scores:
-  [`overlap_norm_metric`](../../hmm_lib/utils/metrics/bounds.py),
-  [`emission_overlap_score`](../../hmm_lib/utils/metrics/bounds.py)
+  [`emission_overlap_metric`](../../hmm_lib/utils/metrics/bounds.py)
+  (alias `emission_overlap_score`),
+  [`overlap_norm_metric`](../../hmm_lib/utils/metrics/bounds.py)
 
 Interactive walkthrough:
 [`notebooks/01_synthetic_hmm.ipynb`](../../notebooks/01_synthetic_hmm.ipynb).
@@ -128,8 +129,14 @@ Implemented as `overlap_norm_metric(O)`.
 | $0$ | emission columns mutually orthogonal |
 | $1$ | all columns identical (maximal overlap) |
 
-A related average-cosine index is `emission_overlap_score(O)` (alias
-`emission_overlap_metric`):
+$\phi=0$ is a theoretical endpoint, not something the generator reaches:
+two nonnegative PMF columns are orthogonal only when their supports are
+disjoint, and Gaussian bumps have full positive support on
+$\{0,\ldots,D-1\}$. Expect small-but-nonzero $\phi$ even for very narrow
+bumps.
+
+A related average-cosine index is `emission_overlap_metric(O)` (alias
+`emission_overlap_score`):
 
 ```math
 \bar G
@@ -140,37 +147,89 @@ A related average-cosine index is `emission_overlap_score(O)` (alias
 ```
 
 $\phi$ is the RMS of off-diagonal cosines (large pairwise overlaps
-weigh more). It is computed **from** $O$; it is not a sampling
-parameter. When comparing solvers across difficulty levels, report
-error and runtime against $`\phi(O_{\mathrm{true}})`$ or against $\kappa$
-when the continuous parameterisation is used directly.
+weigh more); $\bar G$ is their plain mean. Both are computed **from**
+$O$; neither is a sampling parameter.
+
+| Function | Quantity | Use |
+|----------|----------|-----|
+| `emission_overlap_metric` / `emission_overlap_score` | mean off-diagonal cosine $\bar G$ | simple difficulty dial; feeds `factor_emission_conditioning` |
+| `overlap_norm_metric` | $\phi(O)$, RMS off-diagonal cosine | penalises a few strongly overlapping pairs |
+
+Prefer `emission_overlap_metric` when you want one interpretable
+“average confusability” number, and $\phi$ when a single bad state pair
+should dominate the score. When comparing solvers across difficulty
+levels, report error and runtime against the chosen overlap score of
+$`O_{\mathrm{true}}`$, or against $\kappa$ when the continuous
+parameterisation is used directly.
 
 ---
 
 ## Discrete generator: `emission_spread`
 
 `HMM.random(..., emission_spread=s)` builds categorical columns shaped
-like Gaussian bumps on $\{0,\ldots,D-1\}$ with evenly spaced centres and
-width
+like Gaussian bumps on $\{0,\ldots,D-1\}$ with base centres
+$`(k+\tfrac12)\Delta`$, spacing $\Delta=D/K$, and base width
 
 ```math
-\mathrm{width}
-\propto
-\frac{D}{K\cdot s}.
+\mathrm{width}_0
+=
+\max\!\Bigl(1,\; \frac{D}{K\cdot s}\Bigr).
 ```
 
-Increasing `emission_spread` **narrows** the bumps at fixed mean
-locations—the discrete analogue of decreasing $`\sigma_{\mathrm{sig}}`$ at
+Increasing `emission_spread` **narrows** the bumps around those
+centres—the discrete analogue of decreasing $`\sigma_{\mathrm{sig}}`$ at
 fixed $\Delta\mu$. Channels receive distinct random permutations of the
 state columns so the $N$ views are not identical copies.
+
+### Jitter
+
+Centres and widths are **not** fixed. Per state and per channel,
+
+```math
+\mathrm{centre} = (k+\tfrac12)\Delta + 0.12\,\Delta\,U[-1,1],
+\qquad
+\mathrm{width} = \max\bigl(1,\; \mathrm{width}_0\,(1 + 0.28\,U[-1,1])\bigr),
+```
+
+so means wander by up to $\pm 12\%$ of the spacing and widths by up to
+$\pm 28\%$. Bumps stay clean Gaussians (no additive shape noise), but
+overlap scores vary noticeably across seeds — report medians over seeds,
+not single-seed values.
+
+### Dial saturation
+
+Because of the $\max(1,\cdot)$, the base width bottoms out at one symbol.
+Once
+
+```math
+s \;\ge\; \frac{D}{K},
+```
+
+$\mathrm{width}_0=1$ and further increases of `emission_spread` do
+nothing (beyond the width jitter, itself clipped at $1$). At $D=24$,
+$K=4$ that ceiling is $s=6$; sweeps above it are wasted grid points.
+
+Below saturation the dial is essentially an inverse $\kappa$: with
+$\mathrm{width}_0=D/(Ks)$ and $\Delta\mu=D/K$,
+
+```math
+\kappa
+=
+\frac{\mathrm{width}_0}{\Delta\mu}
+=
+\frac{1}{s}
+\qquad (s \le D/K).
+```
 
 | `emission_spread` | Effect on bumps | Typical $\phi$ / difficulty |
 |-------------------|-----------------|-----------------------------|
 | small (e.g. $0.8$) | wide | high overlap |
 | large (e.g. $3$) | narrow | low overlap |
+| $\ge D/K$ | no further change | saturated |
 
 Illustrative values ($K=4$, $D=24$, seed $0$): spread $0.8$ →
-$\phi\approx 0.73$; spread $3.0$ → $\phi\approx 0.09$. Gallery:
+$\phi\approx 0.73$; spread $3.0$ → $\phi\approx 0.09$. Other seeds
+differ because of the jitter above. Gallery:
 `plot_emission_spread_gallery`.
 
 Many sweeps still vary `emission_spread` for that reason. The continuous
@@ -190,7 +249,7 @@ coupled / hard BCD methods ([solvers](../solvers/overview.md)).
 | Goal | Use |
 |------|-----|
 | Place modes | $`\{\mu_k\}`$ / $\Delta\mu$ |
-| Set clean width | $`\sigma_{\mathrm{sig}}`$ (or `emission_spread` at fixed means) |
-| Summarise clean geometry | $\kappa$ |
+| Set clean width | $`\sigma_{\mathrm{sig}}`$ (or `emission_spread`, saturating at $D/K$) |
+| Summarise clean geometry | $\kappa$ ($\approx 1/s$ below saturation) |
 | Set sensor noise | $`\sigma_n`$ or SNR |
-| Quantify column overlap of $O$ | $\phi(O)$ (Frobenius) |
+| Quantify column overlap of $O$ | `emission_overlap_metric` (mean cosine) or $\phi(O)$ (`overlap_norm_metric`, RMS) |

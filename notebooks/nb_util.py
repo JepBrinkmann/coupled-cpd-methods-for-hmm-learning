@@ -38,9 +38,13 @@ def _repo_root_from_this_file() -> Path:
 REPO_ROOT = _repo_root_from_this_file()
 TESTS = REPO_ROOT / "tests"
 OUTPUT = TESTS / "output"
-OUTPUT_DEMOS = OUTPUT / "demos"
-OUTPUT_SWEEPS = OUTPUT / "sweeps"
-OUTPUT_ANALYSIS = OUTPUT / "analysis"
+OUTPUT_DATA = OUTPUT / "data"
+OUTPUT_PLOTS = OUTPUT / "plots"
+OUTPUT_DEMOS = OUTPUT_PLOTS / "demos"
+OUTPUT_SWEEPS = OUTPUT_PLOTS / "sweeps"
+OUTPUT_SWEEPS_DATA = OUTPUT_DATA / "sweeps"
+OUTPUT_ANALYSIS = OUTPUT_PLOTS / "analysis"
+OUTPUT_ANALYSIS_DATA = OUTPUT_DATA / "analysis"
 
 # Canonical sweep JSON basenames written by ``tests.sweeps.*`` CLIs.
 KNOWN_SWEEP_JSON = (
@@ -86,12 +90,16 @@ def bootstrap() -> Path:
 
 
 def list_sweep_jsons(*, known_only: bool = False) -> List[Path]:
-    """Return existing ``sweep_*.json`` files under ``OUTPUT_SWEEPS``."""
-    if not OUTPUT_SWEEPS.is_dir():
+    """Return existing ``sweep_*.json`` files under ``OUTPUT_SWEEPS_DATA``."""
+    if not OUTPUT_SWEEPS_DATA.is_dir():
         return []
     if known_only:
-        return [OUTPUT_SWEEPS / n for n in KNOWN_SWEEP_JSON if (OUTPUT_SWEEPS / n).is_file()]
-    return sorted(OUTPUT_SWEEPS.glob("sweep_*.json"))
+        return [
+            OUTPUT_SWEEPS_DATA / n
+            for n in KNOWN_SWEEP_JSON
+            if (OUTPUT_SWEEPS_DATA / n).is_file()
+        ]
+    return sorted(OUTPUT_SWEEPS_DATA.glob("sweep_*.json"))
 
 
 def plot_sweep_json(
@@ -335,15 +343,27 @@ def show_images(
 
 
 def list_output_figures(*subdirs: str) -> List[Path]:
-    """Collect ``*.png`` / ``*.pdf`` under ``tests/output/<subdir>``."""
-    roots = [OUTPUT / s for s in (subdirs or ("demos", "sweeps", "analysis"))]
+    """Collect ``*.png`` / ``*.pdf`` under ``tests/output/plots/<subdir>``."""
+    roots = [
+        OUTPUT_PLOTS / s
+        for s in (subdirs or ("demos", "sweeps", "analysis"))
+    ]
     files: List[Path] = []
     for root in roots:
         if not root.is_dir():
             continue
         files.extend(sorted(root.glob("*.png")))
         files.extend(sorted(root.glob("*.pdf")))
-    return files
+        files.extend(sorted(root.rglob("*.png")))
+        files.extend(sorted(root.rglob("*.pdf")))
+    # de-dupe while preserving order
+    seen = set()
+    out: List[Path] = []
+    for f in files:
+        if f not in seen:
+            seen.add(f)
+            out.append(f)
+    return out
 
 
 def tukey_fences(vals: Iterable[float]) -> Tuple[float, float, float, float, float]:

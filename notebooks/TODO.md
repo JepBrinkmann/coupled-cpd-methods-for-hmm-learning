@@ -11,6 +11,7 @@ Add **explanatory plots** with existing helpers (`plot_hmm`,
 | Notebook | CLI / figures |
 |----------|----------------|
 | `jpt_sampling_and_noise.ipynb` | `jpt_vs_samples`, `jpt_noise_tensors`, `jpt_noise_recovery` |
+| `jpt_manifold_denoising.ipynb` | manifold / sampling-floor theory (live fit vs \(m\)) |
 | `noise_bias_floor.ipynb` | `sweep_noise` |
 | `sample_size.ipynb` | `sweep_samples` |
 | `emission_spread.ipynb` | `sweep_emission_spread` |
@@ -24,9 +25,10 @@ Add **explanatory plots** with existing helpers (`plot_hmm`,
 |-------------------|------------------|-----|------------------------|
 | `alphabet_size.ipynb` | Effect of $D$ (bin resolution) | `sweep_emissions` | two $O$ heatmaps at small vs large $D$; one JPT slice each |
 | `number_of_channels.ipynb` | Value of extra views $N$ | `sweep_channels` | `plot_hmm` with $N=2$ vs $N=5$; coupling gap callout |
-| `hard_bcd_variants.ipynb` | Cold-start BCD vs Coupled when hard | `sweep_hard_variants` | link gallery fit-vs-truth for one hard seed |
+| `hard_bcd_variants.ipynb` | Cold-start **3\*** / **4\*** vs **1a** when hard | `sweep_hard_variants` | link gallery fit-vs-truth for one hard seed |
 | `lambda_T_regularisation.ipynb` | Identity shrink on $T$ | `sweep_lambda_T`, `sweep_spread_lambda*` | $T$ before/after shrink cartoon |
-| `structured_alpha_lambda.ipynb` | Structured BCD $(\\alpha,\\lambda_T)$ | `sweep_alpha_lambda_structured` | heatmap from JSON |
+| `structured_alpha_lambda.ipynb` | Struct fit $(\\alpha,\\lambda_T)$ (**4b**/couplings) | `sweep_alpha_lambda_structured` | heatmap from JSON |
+| `combo_hard_screen.ipynb` | Promote winners beyond `1a/1b/2c/3c` | `sweep_combo_hard` | mild heatmap + hard table |
 | `permutation_matchers.ipynb` | Alignment can dominate $C(T)$ | `sweep_permutation` | two $T$s related by a known perm + matcher table |
 
 ## Other stories (partially in pipeline / demos)

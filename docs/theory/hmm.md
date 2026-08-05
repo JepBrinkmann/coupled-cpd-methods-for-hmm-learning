@@ -140,8 +140,11 @@ strengths differ more across states after normalisation.
 ### Emissions
 
 Discrete columns are Gaussian-like bumps on $\{1,\ldots,D\}$. The knob
-`emission_spread` narrows those bumps at fixed, evenly spaced means
-(higher spread ⇒ more identifiable states). Continuous constructions
+`emission_spread` narrows those bumps around evenly spaced centres
+(higher spread ⇒ more identifiable states). Centres and widths are
+**jittered** per state and channel, and the width saturates once
+`emission_spread` $\ge D/K$; see
+[emission geometry](emission_difficulty.md). Continuous constructions
 expose means $`\{\mu_k\}`$ and signal width $`\sigma_{\mathrm{sig}}`$ directly;
 see [emission geometry](emission_difficulty.md).
 
@@ -161,10 +164,28 @@ channel. Analytical JPTs: `hmm.true_jpt(n)` (Form-2 reconstruction).
 
 ## Identifiability up to permutation
 
-State labels are arbitrary: any permutation matrix $P$ gives an
-equivalent model via $T\mapsto PTP^\top$, $O^{(n)}\mapsto O^{(n)}P$,
-$\pi\mapsto P^\top\pi$. Evaluation therefore **aligns** estimates to
-ground truth before reporting errors
+State labels are arbitrary. Write a relabelling as a length-$K$ vector
+$\mathrm{perm}$ (0-based) and its matrix $P$ with
+$`P[i,\mathrm{perm}[i]]=1`$ (`perm_to_matrix`). The equivalent model is
+
+```math
+T\mapsto P\,T\,P^\top,
+\qquad
+O^{(n)}\mapsto O^{(n)}P^\top,
+\qquad
+\pi\mapsto P\pi,
+```
+
+i.e. entrywise $`T[i,j]\mapsto T[\mathrm{perm}[i],\mathrm{perm}[j]]`$,
+$`O^{(n)}[:,j]\mapsto O^{(n)}[:,\mathrm{perm}[j]]`$, and
+$`\pi_i\mapsto\pi_{\mathrm{perm}[i]}`$ — exactly what
+`apply_perm_to_params` does. Note $O^{(n)}P^\top$ (not $O^{(n)}P$) and
+$P\pi$ (not $P^\top\pi$): those are the transposes that keep the orbit
+consistent, so stationarity survives,
+$`(PTP^\top)(P\pi)=PT\pi=P\pi`$.
+
+Evaluation therefore **aligns** estimates to ground truth before
+reporting errors
 ([permutation matching](../permutation_matching.md),
 [norms](../math/norms.md)).
 

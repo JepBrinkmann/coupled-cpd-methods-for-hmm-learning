@@ -10,7 +10,9 @@ population / fitted) is a **left** superscript. Bare
 $\underline{\mathbf{P}}^{(n)}$ means empirical. Full table:
 [notation](notation.md#joint-probability-tensors).
 
-Code: [`hmm_lib/core/jpt.py`](../../hmm_lib/core/jpt.py).
+Code: [`hmm_lib/core/jpt/`](../../hmm_lib/core/jpt/)
+(tensor, builders and `unfold` live in
+[`tensor.py`](../../hmm_lib/core/jpt/tensor.py)).
 
 ---
 
@@ -91,34 +93,37 @@ arrays = jpt_set.arrays()                          # list of (D,D,D) ndarrays
 
 ## Analytical JPT (from the HMM)
 
-Condition on the middle state $`X_t=k`$. Under the HMM, $`Y_{t-1}`$, $`Y_t`$,
-and $`Y_{t+1}`$ are conditionally independent given $`X_t`$, so
+Assume $`X_{t-1}\sim\pi`$ and condition on the middle state $`X_t=k`$.
+Under the HMM, $`Y_{t-1}`$, $`Y_t`$, and $`Y_{t+1}`$ are conditionally
+independent given $`X_t`$, so
 
 ```math
 ^{\infty}\underline{\mathbf{P}}_{a,b,c}
 =
 \sum_{k=1}^{K}
-\pi_k\,
+(T\pi)_k\,
 P(Y_{t-1}=a\mid X_t=k)\,
 O[b,k]\,
 P(Y_{t+1}=c\mid X_t=k).
 ```
 
-With Form-2 factors this is the **$\pi$-weighted** CPD
+With Form-2 factors this is the **$T\pi$-weighted** CPD
 
 ```math
 ^{\infty}\underline{\mathbf{P}}_{a,b,c}
 =
 \sum_{k=1}^{K}
-\pi_k\, A[a,k]\, B[b,k]\, C[c,k]
+(T\pi)_k\, A[a,k]\, B[b,k]\, C[c,k]
 =
-[\![\pi;\, A, B, C]\!],
+[\![T\pi;\, A, B, C]\!],
 ```
 
 where $B=O$, $C=OT$, and $`A[a,k]=P(Y_{t-1}=a\mid X_t=k)`$ via Bayes
-([CPD — Form 2](cpd.md)). The weight $\lambda=\pi$ is required for
+([CPD — Form 2](cpd.md)). The weight $\lambda=T\pi$ is required for
 $^{\infty}\underline{\mathbf{P}}$ to be a probability tensor that sums to
-$1$.
+$1$. Under stationarity — the case for every model this library builds,
+since $\pi=\mathrm{stationary}(T)$ — this is simply $\lambda=\pi$, and
+the rest of this page writes $\pi$ for the weights.
 
 ```python
 P_inf = hmm.true_jpt(n=0)   # ∞P^{(0)}
@@ -225,13 +230,22 @@ and $^{\infty}\underline{\mathbf{P}}$ still live on $\mathcal{M}_K$, so
 both remain far closer to each other than either is to noisy
 $^{(m)}\underline{\mathbf{P}}$, once recovery is good.
 
-**Hard asymptote.** The sampling floor is a hard practical floor for the
-**empirical** residual
-$\|\widehat{\underline{\mathbf{P}}}-{}^{(m)}\underline{\mathbf{P}}\|$ when
+**Typical asymptote, not a bound.** The sampling floor is the *reference
+level* the **empirical** residual
+$\|\widehat{\underline{\mathbf{P}}}-{}^{(m)}\underline{\mathbf{P}}\|$
+settles at when
 $\widehat{\underline{\mathbf{P}}}\approx{}^{\infty}\underline{\mathbf{P}}$.
-It is **not** a lower bound on
+It is not a hard lower bound even there: $\theta_{\mathrm{fit}}$
+minimises the empirical residual over the whole manifold, so a
+better-fitting $\theta$ can absorb part of $E_m$ and push
+$\|\widehat{\underline{\mathbf{P}}}-{}^{(m)}\underline{\mathbf{P}}\|$
+**below** $\|{}^{\infty}\underline{\mathbf{P}}-{}^{(m)}\underline{\mathbf{P}}\|$.
+The effect is small when $D^3\gg KD+K^2$, which is why the floor is a
+useful eyeball reference.
+
+It is likewise **not** a lower bound on
 $\|\widehat{\underline{\mathbf{P}}}-{}^{\infty}\underline{\mathbf{P}}\|$ —
-that gap can (and should) sit below the floor.
+that gap can (and should) sit well below the floor.
 
 Interactive demo:
 [`notebooks/experiments/jpt_manifold_denoising.ipynb`](../../notebooks/experiments/jpt_manifold_denoising.ipynb).
@@ -298,7 +312,8 @@ different noisy tensor. Interactive explorers:
 ### How to read demo convergence plots
 
 Solvers log $\widehat{\underline{\mathbf{P}}}$ from current parameters via
-`reconstruct_jpt_from_OTpi` (always $\lambda=\pi$, Form-2 $A$). Demo
+`reconstruct_jpt_from_OTpi` (always $\lambda=T\pi$ with Form-2 $A$;
+solvers set $\pi=\mathrm{stationary}(T)$, so $\lambda=\pi$). Demo
 plots use
 
 ```math
@@ -319,10 +334,11 @@ in a $2\times 1$ grid (`plot_jpt_convergence_normalized`):
 | **Bottom** | $^{(m)}\underline{\mathbf{P}}$ | Curves **at** the dashed floor: residual ≈ sampling noise |
 
 The dashed line is the sampling floor and belongs on the **empirical**
-panel (asymptote of
+panel (typical asymptote of
 $\|\widehat{\underline{\mathbf{P}}}-{}^{(m)}\underline{\mathbf{P}}\|$ when
 $\widehat{\underline{\mathbf{P}}}\approx{}^{\infty}\underline{\mathbf{P}}$).
-It is not a lower bound on the top panel.
+It is a reference level, not a lower bound: the bottom curve may dip
+slightly under it, and the top panel is not bounded by it at all.
 
 Interpretation:
 

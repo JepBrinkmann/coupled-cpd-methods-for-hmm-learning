@@ -10,11 +10,13 @@ these calls, see the [theory wiki](../README.md) and
 from hmm_lib import (
     HMM, sample_hmm,
     JPT, JPTKind, JPTSet, JPTBuilder,
-    UncoupledCPD, CoupledCPD, PINV_BCD_CPD, BaumWelch,
+    UncoupledCPD, CoupledCPD, BaumWelch,  # CoupledCPD ≡ 1a
 )
+from hmm_lib.solvers.coupled.registry import make_named_solver, make_solver
 ```
 
-Other solvers: `from hmm_lib.solvers import …`.
+Other legacy solvers: `from hmm_lib.solvers import PINV_BCD_CPD, …`.
+Preferred: taxonomy IDs via `make_named_solver`.
 
 ---
 
@@ -53,7 +55,30 @@ Theory: [JPT](../theory/jpt.md).
 
 ## Solvers — `hmm_lib.solvers`
 
-All CPD solvers:
+### Preferred: taxonomy combos
+
+```python
+from hmm_lib.solvers.coupled.registry import make_named_solver, make_solver
+
+result = make_named_solver("1b", K=4, max_iter=500).fit(jpts)
+# or: make_solver("cpd_als", "stacked_nnls", K=4).fit(jpts)
+```
+
+| ID | Legend | Legacy class |
+|----|--------|--------------|
+| `1a` | als/soft | `CoupledCPD` |
+| `1b` | als/nnls | `Coupled_ALS_NNLS_CPD` |
+| `2b` | struct/nnls | `Structured_BCD_CPD` |
+| `2c` | struct/pinv | — |
+| `3c` | extrap/pinv | — |
+
+BCD legacy classes (`PINV_BCD`, …) are **experimental** (registry
+`bcd+stacked_*`); v1 IDs `4c`/`6c` still resolve to `2c`/`3c`.
+
+Full grid: [combo taxonomy](../solvers/combo_taxonomy.md).
+Promising panel: `Uncoupled`, `1a`, `1b`, `2c`, `3c`.
+
+### Standalone / legacy
 
 ```python
 result = SolverClass(K=…, **kwargs).fit(jpts)  # jpts: List[(D,D,D)]
@@ -62,15 +87,15 @@ result = SolverClass(K=…, **kwargs).fit(jpts)  # jpts: List[(D,D,D)]
 | Class | Notes |
 |-------|-------|
 | `UncoupledCPD` | Independent ALS + reconcile |
-| `CoupledCPD` | Soft $\alpha$, $\rho$-averaged $T$ |
-| `Coupled_ALS_NNLS_CPD` | Soft A/B/C, stacked NNLS $T$ |
-| `PINV_BCD_CPD` | Hard BCD, stacked pinv $T$ |
-| `NNLS_BCD_CPD` | Hard BCD, stacked NNLS $T$ |
-| `Mirror_BCD_CPD` | Hard BCD, mirror + LS |
-| `Structured_BCD_CPD` | $A=BG$, $C=BH$, NNLS $T$ |
+| `CoupledCPD` | Alias of **1a** |
+| `Coupled_ALS_NNLS_CPD` | Alias of **1b** |
+| `Structured_BCD_CPD` | Alias of **2b** |
+| `PINV_BCD_CPD` | Experimental `bcd+stacked_pinv` |
+| `NNLS_BCD_CPD` | Experimental `bcd+stacked_nnls` |
+| `Mirror_BCD_CPD` | Experimental `bcd+stacked_mirror` |
 | `BaumWelch` | `.fit(data, D=…)` — sequences, not JPTs |
 
-Per-method parameters: [solvers docs](../solvers/overview.md).
+Per-method parameters: [solvers overview](../solvers/overview.md).
 
 ### `FitResult`
 

@@ -7,8 +7,10 @@ aligns channels by matching transition matrices before averaging or
 stacking $T$. Evaluation against ground truth uses a separate alignment
 step for error metrics.
 
-Code: [`hmm_lib/utils/permutation.py`](../hmm_lib/utils/permutation.py).
+Code: [`hmm_lib/utils/matching/permutation.py`](../hmm_lib/utils/matching/permutation.py).
 Backends: `TRANSITION_PERM_METHODS = ("brute", "hungarian", "qap", "spectral")`.
+Those four apply to **transition** matching; evaluation alignment has its
+own, smaller set (see [below](#evaluation-alignment-backends)).
 
 Related: [CPD](theory/cpd.md), [API — permutation](usage/api.md#permutation),
 [references](references.md).
@@ -38,8 +40,24 @@ C(\mathrm{perm})
 alone. Emissions follow the chosen labelling afterward; they are not the
 matching signal for channel sync.
 
-**Evaluation** alignment (`align_fit_result`) may use emissions against
+**Evaluation** alignment (`align_fit_result`) uses emissions against
 ground truth; that is a separate code path from internal $T$-matching.
+
+### Evaluation alignment backends
+
+`align_fit_result(result, reference, method=...)` has only **two**
+behaviours, despite accepting any string:
+
+| `method` | What actually runs |
+|----------|--------------------|
+| `"brute"` (default) | Enumerate all $K!$ perms minimising $`\sum_n\|O^{(n)}_{\mathrm{ref}}-\hat O^{(n)}[:,\mathrm{perm}]\|_F`$ |
+| anything else (incl. `"qap"`, `"spectral"`, `"hungarian"`) | Hungarian LAP on the per-column emission cost |
+
+Passing `method="qap"` does **not** run FAQ / QAP here — the QAP backends
+exist only for transition matching. The Hungarian fallback is exact for
+this problem, because the emission objective is separable across states
+(a plain linear assignment), unlike the quadratic $T$-matching cost. So
+the fallback is safe; the name is just misleading.
 
 ---
 
@@ -49,8 +67,8 @@ ground truth; that is a separate code path from internal $T$-matching.
 |--------|------|------------------------|--------------------------------|
 | **brute** | Enumerate all $K!$ joint perms | $O(K!\,K^2)$ | Yes |
 | **hungarian** | LAP on separate row+col distances (heuristic) | $O(K^3)$ | No |
-| **qap** | SciPy FAQ (`quadratic_assignment`) on full $T$ | poly in $K$ | Approximate |
-| **spectral** | Umeyama-style eigenmatch + Hungarian | $O(K^3)$ | Approximate |
+| **qap** | SciPy FAQ (`quadratic_assignment`) on full $T$ ([Vogelstein et al., 2015](references.md#ref-vogelstein2015)) | poly in $K$ | Approximate |
+| **spectral** | Umeyama-style eigenmatch + Hungarian ([Umeyama, 1988](references.md#ref-umeyama1988)) | $O(K^3)$ | Approximate |
 
 ### brute
 
@@ -70,15 +88,15 @@ Frobenius minimiser.
 ### hungarian
 
 Fast separable LAP proxy for a quadratic assignment problem. On the
-thesis generative family $T\propto I+\varepsilon|Z|$ (then column-normalise),
-it often fails even at zero noise for $K\ge 4$. Not recommended as a
-production default.
+library generative family $T\propto I+\varepsilon|Z|$ (then
+column-normalise), it often fails even at zero noise — already at
+$K=3$, not just $K\ge 4$. Not recommended as a production default.
 
 ### qap (FAQ)
 
-Vogelstein et al. Fast Approximate QAP on the full transition matrix—
-the right problem class for aligning two matrices under one joint
-permutation. Exact recovery is reliable when $`T_{\mathrm{cand}}`$ is a
+Fast Approximate QAP ([Vogelstein et al., 2015](references.md#ref-vogelstein2015))
+on the full transition matrix — the right problem class for aligning two
+matrices under one joint permutation. Exact recovery is reliable when $`T_{\mathrm{cand}}`$ is a
 pure relabelling of $`T_{\mathrm{ref}}`$.
 
 When channel estimates $\hat T^{(n)}$ only approximately agree (typical
@@ -95,23 +113,37 @@ more reliable approximate default.
 
 ### Defaults
 
-When `perm_method is None`: **`brute` for $K\le 6$**, **`qap` for
-$K\ge 7`** (multi-start FAQ). `align_signal` must be `'T'`.
+Every library solver defaults to `perm_method="brute"` — there is no
+`None` sentinel and no size-based auto-switch in `hmm_lib`. The
+**`brute` for $K\le 6$, `qap` for $K\ge 7$** rule lives in the sweep
+harnesses (`tests/common/sweep_common.py`), which accept
+`perm_method=None` and fill it in before constructing solvers. Pass an
+explicit method when calling solvers directly at $K\ge 7$; otherwise you
+get $K!$ enumeration.
 
 ---
 
 ## Empirical behaviour
 
-Thesis generative $T$: `T_raw = I + ε·|N(0,1)|`, then column-stochastic.
-Typical overnight-style $\varepsilon=0.1$ yields diagonal entries roughly
-$0.79$–$0.89$. Large $\varepsilon$ (e.g. $2$) is much less sticky
-(mean diagonal near $0.34$).
+Library generative $T$: `T_raw = I + ε·|N(0,1)|`, then column-stochastic.
+Note this is the **library / thesis** family with half-normal
+off-diagonals, not the paper's $I+\varepsilon\,U[0,1]$: $|N(0,1)|$ has
+heavier tails, so self-loop strengths vary more across states after
+normalisation. Benchmarks below are for the half-normal family and do
+not transfer verbatim to the uniform one.
+
+Typical overnight-style $\varepsilon=0.1$ gives a mean diagonal around
+$0.82$, but the spread across seeds and states is wide — individual
+diagonal entries range well beyond any narrow band, so treat $0.82$ as a
+central tendency rather than a guarantee. Large $\varepsilon$ (e.g. $2$)
+is much less sticky (mean diagonal near $0.34$).
 
 ### Exact relabelling
 
 For $K=2\ldots 6$, **brute / qap / spectral** recover the true
 permutation at $100\%$ when $`T_{\mathrm{cand}}`$ is an exact relabelling.
-**hungarian** collapses with $K$ (often near zero success for $K\ge 4$).
+**hungarian** already degrades at $K=3$ and is near zero success by
+$K\ge 4$.
 
 ### Mild mismatch
 
@@ -145,7 +177,8 @@ fixed $m$):
 python -m tests.sweeps.sweep_permutation
 ```
 
-Outputs under `tests/output/sweeps/permutation/`. Holding $m$ large
+Outputs under `tests/output/data/sweeps/permutation/` (JSON) and
+`tests/output/plots/sweeps/permutation/` (figures). Holding $m$ large
 isolates observation noise from Monte Carlo error; an $m$-sweep is not
 a substitute for a noise sweep.
 
@@ -153,12 +186,14 @@ a substitute for a noise sweep.
 
 ## Role inside solvers
 
-| Solver | How $T$ is shared | Where matching runs |
+| Method | How $T$ is shared | Where matching runs |
 |--------|---------------------|---------------------|
-| Uncoupled | Independent fit, then reconcile | End: align + average $T$ |
-| Coupled (soft) | Per-channel $\hat T^{(n)}$, average → shared $T$ | Every outer iteration |
-| Coupled_ALS_NNLS | Soft factors; joint NNLS for one $T$ | Align $\hat T^{(n)}$ before NNLS |
-| PINV_BCD / Structured_BCD | **Hard** single $T$ | Align $O$ via per-channel $\hat T^{(n)}$ probes |
+| `Uncoupled` | Independent fit, then reconcile | End: align + average $T$ |
+| **1a** (als/soft) | Per-channel probes, $\rho$-average → shared $T$ | Every outer iteration (default: to prev shared $T$) |
+| **1b** (als/nnls) | Soft ALS factors; stacked NNLS for one $T$ | Align probes before NNLS |
+| **2\*** (struct/\*) | Hybrid fit; hard stacked coupling | Align via per-channel $T$-probes |
+| **3\*** (extrap/\*) | Extrapolated ALS; hard stacked coupling | Same probe alignment |
+| `bcd+*` (experimental) | Form-2 BCD; hard shared $T$ | Same |
 
 Ground-truth **error reporting** still uses `align_fit_result` (shared
 perm vs GT); that is separate from internal $T$-matching.

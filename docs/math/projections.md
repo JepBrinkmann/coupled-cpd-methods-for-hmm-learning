@@ -41,11 +41,22 @@ appropriate simplex.
 ```math
 \psi(M)_{:k}
 =
-\frac{\lvert M_{:k}\rvert}
-     {\mathbf{1}^\top\lvert M_{:k}\rvert}
-\quad
-\text{(or uniform if the column is ~0)}.
+\frac{\lvert M_{:k}\rvert}{s_k},
+\qquad
+s_k
+=
+\begin{cases}
+\mathbf{1}^\top\lvert M_{:k}\rvert, & \mathbf{1}^\top\lvert M_{:k}\rvert \ge 10^{-15},\\
+1, & \text{otherwise.}
+\end{cases}
 ```
+
+**Dead columns stay dead.** When a column's absolute sum falls below
+$10^{-15}$, the divisor is replaced by $1$, so the column is returned as
+(essentially) **zero** — $\psi$ does *not* substitute a uniform
+distribution. The output is then only column-stochastic on the surviving
+columns. Reviving collapsed states is a separate, opt-in step
+(`revive_cols` / `min_col_sum`, below).
 
 Cheap and standard in CPD pipelines. It is **not** the Euclidean
 projection onto the simplex: it applies $\lvert\cdot\rvert$ first, which
@@ -86,11 +97,13 @@ expose `simplex_proj="abs"` (default, fast) vs `"exact"`.
 
 ## Dead-column revival
 
-BCD solvers optionally replace near-zero columns
+Because $\psi$ leaves collapsed columns at zero, BCD solvers optionally
+replace near-zero columns
 ($`\mathbf{1}^\top M_{:k} < \texttt{min\_col\_sum}`$) with a uniform
-distribution so states do not permanently die during iteration. Without
-this, a collapsed column of $O$ can lock a state out of the CP model
-even if the true HMM uses it.
+distribution so states do not permanently die during iteration. This is
+the *only* place uniform re-seeding happens; it is opt-in and independent
+of $\psi$. Without it, a collapsed column of $O$ can lock a state out of
+the CP model even if the true HMM uses it.
 
 ---
 
@@ -98,5 +111,7 @@ even if the true HMM uses it.
 
 Mirror / exponentiated-gradient updates on the simplex already stay in
 $\Delta^{d-1}$ up to renormalisation; they still call $\psi$ (or an
-equivalent normalise) after the multiplicative step. See
-[Mirror_BCD_CPD](../solvers/hard_bcd.md#mirror_bcd_cpd).
+equivalent normalise) after the multiplicative step. See the
+`stacked_mirror` block in
+[coupling blocks](../solvers/coupling_blocks.md) and
+[hard BCD](../solvers/hard_bcd.md).

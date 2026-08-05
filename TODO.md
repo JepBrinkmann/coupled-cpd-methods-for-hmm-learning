@@ -3,63 +3,90 @@
 Living checklist for methods, experiments, engineering, and docs.
 Check items off as they land; keep bullets short and actionable.
 
+**Current default panel:** `Uncoupled`, **`1a`**, **`1b`**, **`2c`**, **`3c`**
+(+ optional `BW_multistream`). Legacy Coupled = **`1a`** (always kept as
+coupled baseline). Taxonomy: [`docs/solvers/combo_taxonomy.md`](docs/solvers/combo_taxonomy.md).
+
 ---
 
-## Methods — robustness to overlapping emissions / noise
+## Recently landed (do not re-open casually)
 
-Overlapping emissions (low `emission_spread`, additive observation noise) are
-a main failure wall: near-collinear \(O\) columns → ill-conditioned / near
-rank-deficient CPD; exact duplicate emissions are non-identifiable (states
-can be merged). More \(N\) (with *different* overlaps) and more \(m\) help
-but do not fix exact collisions. Ideas to pursue:
+- [x] Fit × coupling registry (`make_named_solver` / `1a`–`3h`)
+- [x] Coupling **g** (`probe_consensus`); fit **3** (extrap) (`cpd_als_extrap`)
+- [x] Default `align_reference="prev_T"` (match probes to previous shared $T$)
+- [x] Promising panel wired in sweeps / demo (`1a` always injected)
+- [x] Demo pipeline → Uncoupled, 1a, 1b, 2c, 3c (+ BW)
+- [x] Plot styles: per-method colour / marker / **linestyle**; taxonomy legends
+- [x] JPT notation: $^{(m)}\underline{\mathbf{P}}$, $^{\infty}\underline{\mathbf{P}}$,
+      $\widehat{\underline{\mathbf{P}}}$ + manifold denoising theory/notebook
+- [x] Root README + solver docs rewritten around fit × coupling
+
+---
+
+## Methods — next robustness / design
+
+Overlapping emissions (low `emission_spread`, additive observation noise)
+remain the main failure wall. Ideas still open:
 
 - [ ] **Channel weights \(w_n\)** — down-weight high-overlap / high-residual
-      channels in stacked \(T\) updates and Coupled \(T\) averaging
+      channels in stacked couplings (**b–d**) and soft average (**a**)
       (separability: column TV/Hellinger, \(\sigma_{\min}(O^{(n)})\), or
-      per-channel JPT residual). Natural fit for PINV/NNLS BCD + Coupled.
-- [ ] **Adaptive / swept Coupled \(\alpha\) (and \(\rho\))** — default
-      \(\alpha=0.95\) is too ALS-heavy in hard regimes; lower \(\alpha\) or
-      schedule from an overlap diagnostic. Main sweeps freeze these today.
+      per-channel JPT residual). Natural for **1a/1b/3\*/4\*/6\***.
+- [ ] **Adaptive / swept \(\alpha\) (and \(\rho\))** on fit **1** / **4** —
+      default \(\alpha=0.95\) is too ALS-heavy in hard regimes; schedule from
+      an overlap diagnostic. Main sweeps freeze these today.
 - [ ] **Stronger \(T\) priors** — beyond \(\lambda_T I\): diagonal dominance,
-      Dirichlet on columns, entropy; stabilize underdetermined \(T\) when
-      \(O\) barely identifies states.
+      Dirichlet on columns, entropy.
 - [ ] **CPD → short multistream BW refine** (or BW warm-start → BCD) —
       hybrid uses product-emission likelihood without full FB on all \(m\).
-- [ ] **Identifiability diagnostics** — flag near-collinear emission
-      columns; optional state merge / \(\hat K\) reduction instead of
-      silent failure.
+- [ ] **Identifiability diagnostics** — flag near-collinear emission columns;
+      optional state merge / \(\hat K\) reduction.
 - [ ] **Cross-channel moments** — synchronized multi-channel short windows
       or pairwise joints (same reason multistream BW beats univariate).
-- [ ] **Noise handling (honest)** — do *not* expect to recover clean \(O\)
-      from noisy data without a noise model. Useful experiments:
-      JPT **sharpening** / thresholding / CP-projection (noise already
-      flattens tensors — opposite of Dirichlet smoothing); continuous
-      pre-denoisers (TV / median / Wiener / k-means snap) before binning
-      (`jpt_noise_recovery`); optional parametric noise + fit effective
-      emissions; SNR-based \(w_n\). Treat model-free denoise→CPD as an
-      ablation, not a free lunch.
-- [ ] Stress tests: **heterogeneous channel quality** (some clean, some
-      junk), not only \(N\) equally hard channels.
+- [ ] **Noise handling (honest)** — no free lunch recovering clean \(O\)
+      without a noise model. Keep sharpening / denoise as ablations
+      (`jpt_noise_recovery`, `pre_post_processing`); prefer modelling noise
+      or BW when sensor noise is real.
+- [ ] Stress tests: **heterogeneous channel quality** (some clean, some junk).
+- [ ] Screen remaining mild-strong cells not yet on the axis panel
+      (**1c–1f**, **4d/4f**, **6a/6b**, **g** couplings) via
+      `sweep_combo_hard` → promote winners ([promising plan](docs/solvers/promising_sweep_plan.md)).
 
 ---
 
 ## Experiments / analysis gaps
 
-- [ ] **Noise sweep protocol** — score vs **clean noiseless** HMM; data
-      corrupted with \(\sigma_{\mathrm{eff}}=\sqrt{\sigma_{\mathrm{sig}}^2+\sigma_n^2}\)
-      (`score_target: clean_O` in `sweep_noise`). Re-run full grids after
-      the protocol fix; do not mix with old “noisy-\(O\) as GT” JSON.
-- [ ] **Accuracy–time Pareto** — CPD vs multistream BW (error vs wall time
-      and vs \(m\)); BW with/without `--bw-max-samples`.
-- [ ] **Fair BW baseline** — multistream only for multivariate claims;
-      keep independent BW as Uncoupled-style ablation.
-- [ ] Sweep **Coupled \(\alpha,\rho\)** on spread / noise axes (not only
-      Structured \(\alpha\times\lambda\)).
-- [ ] **Misspecified \(\hat K\neq K\)**; optional held-out log-likelihood
-      / Viterbi accuracy beside \(C(T)+C(O)\).
+### Promising-panel coverage
+
+Legacy axes often store `{Uncoupled, 1a, 1b, 2b}`. Target panel is
+`{Uncoupled, 1a, 1b, 2c, 3c}` — re-run or extend where missing.
+
+- [ ] Finish / re-plot **spread** with **2c/3c** under promising panel
+      (old `best_combos_spread` retired → `tests/output/obsolete/`)
+- [ ] Re-run defining axes under promising panel: spread, noise, samples,
+      states, $\varepsilon$, $D$, $N$ ([promising_sweep_plan](docs/solvers/promising_sweep_plan.md));
+      live JSONs had mislabeled `3c`(=bcd/pinv) stripped — resume fills real extrap `3c`
+- [ ] `sweep_combo_hard` with extrap **6a–6f** (+ consensus **g** where useful);
+      promote winners onto overnight axes
+- [ ] Wire `--include-bw` into overnight recipes where runtime allows
+
+### Other experiment gaps
+
+- [ ] **Noise sweep protocol** — score vs **clean** \(^{\infty}\underline{\mathbf{P}}\) /
+      clean \(O\); data with \(\sigma_{\mathrm{eff}}\). Re-run full grids after
+      protocol fixes; do not mix old “noisy-\(O\) as GT” JSON.
+- [ ] **Accuracy–time Pareto** — **1a/1b/2c/3c** vs `BW_multistream`
+      (error vs wall time and vs \(m\)).
+- [ ] Sweep **\(\alpha,\rho\)** on fit **1** (and struct \(\alpha\)) on
+      spread / noise axes.
+- [ ] **Misspecified \(\hat K\neq K\)**; optional held-out log-likelihood /
+      Viterbi beside \(C(T)+C(O)\).
 - [ ] Interaction sweeps: \(\varepsilon\times m\), spread \(\times N\).
-- [ ] Hard BCD **warm-start vs cold-start** comparison when ranking methods.
-- [ ] Wire `--include-bw` into overnight recipes where runtime allows.
+- [ ] Warm-start vs cold-start for **1b/2c/3c** (from **1a**) when ranking.
+
+Notebook stories still missing: [`notebooks/TODO.md`](notebooks/TODO.md)
+(add `jpt_manifold_denoising` is done; still need alphabet / channels /
+hard variants / \(\lambda_T\) / permutation / Pareto notebooks).
 
 ---
 
@@ -69,8 +96,10 @@ but do not fix exact collisions. Ideas to pursue:
 - [ ] Expose / document JPT Dirichlet smoothing in sweep CLI if useful.
 - [ ] Init / `n_init` story for BW and CPD (multi-start in hard regimes).
 - [ ] Keep permutation backends documented; QAP defaults for \(K\ge 7\).
-- [ ] Sweep explorer / JSON checkpoints: schema note for `score_target`
-      and other protocol flags so `--resume` cannot mix semantics.
+- [ ] Sweep explorer / JSON: schema note for `score_target` and method IDs
+      so `--resume` cannot mix legacy vs taxonomy semantics.
+- [ ] Migrate remaining sweep JSON keys / plot scripts that still assume
+      `Coupled` / `PINV_BCD` names (`tests/analysis/migrate_method_names.py`).
 
 ---
 
@@ -80,9 +109,12 @@ but do not fix exact collisions. Ideas to pursue:
 
 - [ ] Document clean-\(O\) noise protocol and why multistream BW ≫
       independent BW under product emissions.
-- [ ] Framing: CPD as moment methods vs BW MLE — regimes and Pareto, not
-      “beats BW everywhere.”
-- [ ] Captions on figures: enough hyperparameters to reproduce from JSON.
+- [ ] Framing: moment methods (fit × coupling) vs BW MLE — regimes and
+      Pareto, not “beats BW everywhere.”
+- [ ] Captions on figures: enough hyperparameters + combo IDs to reproduce
+      from JSON.
+- [ ] Keep legacy solver pages (`coupled.md`, `hard_bcd.md`, …) thin shims
+      that point at taxonomy IDs (mostly done; prune duplicate math if it drifts).
 
 ### Visuals (curate into `docs/assets/` when sweeps exist)
 
@@ -96,38 +128,37 @@ docs/assets/
 
 | Priority figures | Source / home |
 |------------------|---------------|
-| Method comparison bar/box | demo / `benchmark_many_seeds` → solvers/overview |
-| Error vs emission spread (+ BW) | `sweep_emission_spread` |
+| Method comparison (1a/1b/2c/3c) | demo / `benchmark_many_seeds` → solvers/overview |
+| Error vs emission spread | `sweep_emission_spread` / `best_combos_spread` |
 | Error vs noise (clean GT) | `sweep_noise` |
-| Floor vs \(m\); noise tensor gallery | `jpt_vs_samples` / `jpt_noise_tensors` → theory/jpt |
-| Hard BCD variants | `sweep_hard_variants` |
+| Floor vs \(m\); manifold denoising | `jpt_vs_samples` / `jpt_manifold_denoising` → theory/jpt |
+| Combo mild heatmaps | `coupled_combo_mild_heatmaps` → combo_taxonomy |
 | BW vs CPD time/accuracy | `sweep_samples --include-bw` |
-| Taxonomy / Form-2 / product-emission sketches | hand or TikZ if no sweep fig |
-
-Per-page detail (theory/solvers/usage figure checklist) can stay as
-sub-bullets when editing those docs; do not block method work on filling
-every didactic cartoon.
 
 - [ ] `docs/assets/` curated set + docs index points at gallery
-- [ ] Consistent plotting style (`hmm_lib.utils.plot.figures` / sweeps)
+- [ ] Consistent plotting style (colours / markers / **linestyles** —
+      largely done in `hmm_lib.utils.plot.style`)
 
-### Sweep → docs mapping (paste when ready)
+### Sweep → docs mapping
 
 | Artifact | Docs home |
 |----------|-----------|
-| `sweep_emission_spread` | overview, hard_bcd, coupled |
+| `sweep_emission_spread` / best_combos | overview, promising plan |
 | `sweep_samples` | jpt, baum_welch, overview |
 | `sweep_noise` | experiments, overview (robustness) |
 | `sweep_epsilon` / states / emissions / channels | overview / gallery |
-| `sweep_lambda_T` / hard_variants / spread_lambda* | hard_bcd, structured |
-| `jpt_vs_samples` / `jpt_noise_tensors` | theory/jpt |
+| `sweep_combo_hard` / mild heatmaps | combo_taxonomy, fit/coupling blocks |
+| `jpt_vs_samples` / manifold notebook | theory/jpt |
 | demo `01`–`06_*` | hmm, jpt, quickstart |
 
 ---
 
 ## Done-when (near-term)
 
-- [ ] Robustness items: at least channel weights **or** CPD↔BW hybrid
-      prototyped and swept on spread/noise.
-- [ ] Clean-\(O\) noise + spread sweeps with BW on Pareto plots in docs.
+- [ ] Defining axes re-swept (or clearly resumed) under
+      `Uncoupled, 1a, 1b, 2c, 3c` (+ BW where claimed).
+- [ ] Hard combo screen → promote ≥1 new winner beyond 2c/3c if any.
+- [ ] Robustness: channel weights **or** CPD↔BW hybrid prototyped on
+      spread/noise.
+- [ ] Clean-\(O\) noise + spread Pareto plots with taxonomy legends in docs.
 - [ ] Docs explain failure modes (overlap, rank deficiency) and mitigations.

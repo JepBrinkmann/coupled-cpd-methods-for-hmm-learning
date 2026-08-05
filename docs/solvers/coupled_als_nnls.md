@@ -1,11 +1,16 @@
-# Coupled_ALS_NNLS_CPD
+# Coupled_ALS_NNLS_CPD — combo **1b** (als/nnls)
 
-**Bridge between soft CoupledCPD and hard BCD:** the same
-$\alpha$-blended factor updates as CoupledCPD, but the shared $T$ step
+**Taxonomy:** fit **1** `cpd_als` × coupling **b** `stacked_nnls`
+([combo taxonomy](combo_taxonomy.md)). Prefer
+`make_named_solver("1b", …)`.
+
+**Bridge between soft CoupledCPD (**1a**) and hard stacked $T$:** the same
+$\alpha$-blended factor updates as **1a**, but the shared $T$ step
 is a single stacked nonnegative least-squares solve across channels
 instead of averaging $\mathrm{pinv}(B)C$.
 
-Code: [`hmm_lib/solvers/cpd/coupled_als_nnls.py`](../../hmm_lib/solvers/cpd/coupled_als_nnls.py).
+Code: legacy shim → `JPTSolver(fit=cpd_als, coupling=stacked_nnls)`.
+Math: [fit 1](fit_blocks.md), [coupling b](coupling_blocks.md).
 
 ---
 
@@ -68,9 +73,28 @@ T
 w=\frac{\lambda_T}{1+\lambda_T}.
 ```
 
-Optional $\rho$-momentum (default $\rho=0$ here, unlike CoupledCPD’s
-$0.85$). Channels are permutation-aligned before the stacked solve
+Channels are permutation-aligned before the stacked solve
 ([permutation matching](../permutation_matching.md)).
+
+### $\rho$ does nothing here
+
+`StackedNNLSCoupling` never reads `rho`. Only **a** `soft_probe`,
+**g** `probe_consensus`, and the experimental `soft_perm` use it.
+`make_named_solver("1b", …)` sets `rho=0.0` so that the recorded
+parameters match the legacy class, but any value would give the same
+fit — there is no "optional $\rho$-momentum on **1b**".
+
+The one momentum that *is* live in this coupling is a Nesterov step:
+
+```math
+T \leftarrow \psi\bigl(T + \beta\,(T - T_{\mathrm{prev}})\bigr),
+\qquad
+\beta = \texttt{momentum\_beta}\ \ (\text{default } 0,\ \text{off}).
+```
+
+Note `momentum_beta` is shared with fit **3**, where it is the
+extrapolation $\gamma$: in combo **3b** one field drives both, and
+`make_named_solver` defaults it to $0.1$ for any extrap combo.
 
 ---
 
@@ -86,8 +110,12 @@ result = Coupled_ALS_NNLS_CPD(
 
 | Parameter | Role |
 |-----------|------|
-| `alpha` | ALS vs Form-2 blend |
-| `rho` | momentum on shared $T$ (often $0$) |
+| `alpha` | ALS vs Form-2 blend (fit **1**) |
+| `rho` | **inert** — accepted for legacy signature compatibility only |
+| `momentum_beta` | Nesterov step on $T$ (default $0$) |
 | `lambda_T` | shrink toward $`I_K`$ |
 | `max_iter` | outer iterations |
 | `perm_method` | cross-channel align backend |
+
+Mild (measured): $C_{\mathrm{total}}\approx 0.027$ — the best stacked
+pairing under fit **1**, second only to **1h** ($0.0145$).

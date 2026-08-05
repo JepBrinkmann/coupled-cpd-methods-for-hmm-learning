@@ -2,7 +2,8 @@
 
 **Every discrete-HMM joint probability tensor is exactly a weighted
 rank-$K$ CPD.** Form 2 writes the factors in terms of $(O,T,\pi)$ with
-weights $\lambda=\pi$. Solvers fit that structure to empirical JPTs
+weights $\lambda=T\pi$, which reduce to $\lambda=\pi$ under
+stationarity. Solvers fit that structure to empirical JPTs
 $^{(m)}\underline{\mathbf{P}}^{(n)}$ and map factors back to HMM
 parameters (rebuild $\widehat{\underline{\mathbf{P}}}^{(n)}$).
 
@@ -44,16 +45,18 @@ entrywise
 | $A$ | $D\times K$ | $`A[a,k]=P(Y_{t-1}=a\mid X_t=k)`$ |
 | $B$ | $D\times K$ | $`B[b,k]=P(Y_t=b\mid X_t=k)=O[b,k]`$ |
 | $C$ | $D\times K$ | $`C[c,k]=P(Y_{t+1}=c\mid X_t=k)=(OT)[c,k]`$ |
-| $\lambda$ | $K$ | $\lambda=\pi$: $`\lambda_k=P(X_t=k)`$ |
+| $\lambda$ | $K$ | $\lambda=T\pi$: $`\lambda_k=P(X_t=k)`$ (equals $`\pi_k`$ when $\pi$ is stationary) |
 
 Rank $K$ matches $K$ hidden states: each CP component is one state’s
-contribution, weighted by $`\pi_k`$.
+contribution, weighted by the middle-state probability $`(T\pi)_k`$.
 
 ---
 
 ## Why the JPT is a CPD
 
-Condition on the middle hidden state $`X_t=k`$. Under the HMM,
+The derivation **assumes $`X_{t-1}\sim\pi`$** — that is the distribution
+the library’s $\pi$ carries into `true_jpt` / `from_OTpi`. Condition on
+the middle hidden state $`X_t=k`$. Under the HMM,
 $`Y_{t-1},Y_t,Y_{t+1}`$ are conditionally independent given $`X_t`$, so
 
 ```math
@@ -66,18 +69,23 @@ P(Y_t=b\mid X_t=k)\,
 P(Y_{t+1}=c\mid X_t=k).
 ```
 
-Under stationarity $`P(X_t=k)=\pi_k`$. Matching factors to conditionals
-gives exactly
+With $`X_{t-1}\sim\pi`$ the middle-state law is one step ahead,
+$`P(X_t=k)=(T\pi)_k`$, so the weights are $\lambda=T\pi$. Matching
+factors to conditionals gives exactly
 
 ```math
 {}^{\infty}\underline{\mathbf{P}}_{a,b,c}
 =
 \sum_{k}
-\pi_k\,
+(T\pi)_k\,
 A[a,k]\,
 B[b,k]\,
 C[c,k].
 ```
+
+When $\pi$ is stationary ($T\pi=\pi$) this is the familiar
+$\lambda=\pi$ form; solvers in this library always set
+$\pi=\mathrm{stationary}(T)$, so the two coincide in practice.
 
 That is the probabilistic content of Form 2. Details of the maps
 $B=O$, $C=OT$, and the Bayes formula for $A$ follow.
@@ -93,12 +101,17 @@ Implemented by `hmm_to_cpd_factors(O, T, pi)`:
 B &= O, \\
 C &= O T, \\
 A &= O\,\mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1}, \\
-\lambda &= \pi.
+\lambda &= T\pi.
 \end{aligned}
 ```
 
+Both $A$ and $\lambda$ are written in terms of $T\pi$ because the
+derivation places $\pi$ at time $t-1$: the middle-state law is $T\pi$.
+Keeping $\mathrm{diag}(T\pi)^{-1}$ is therefore not a free choice paired
+with $\lambda=\pi$ — the two must use the same middle-state law.
 When $\pi$ is stationary ($T\pi=\pi$), $\mathrm{diag}(T\pi)^{-1}$ equals
-$\mathrm{diag}(\pi)^{-1}$; the code keeps the general expression.
+$\mathrm{diag}(\pi)^{-1}$ and $\lambda=\pi$, which is the case for every
+model this library builds ($\pi=\mathrm{stationary}(T)$).
 
 ### Why $B=O$ and $C=OT$
 
@@ -197,28 +210,37 @@ O[a,j]\,\pi_j\,T[k,j] \\
 
 ---
 
-## Weights: $\lambda=\pi$
+## Weights: $\lambda=T\pi$ (and $\lambda=\pi$ under stationarity)
 
 The mixture identity forces
 
 ```math
-\lambda=\pi
-\qquad\text{when $A$ stores conditionals $P(Y_{t-1}\mid X_t)$.}
+\lambda=T\pi
+\qquad\text{when $A$ stores conditionals $P(Y_{t-1}\mid X_t)$,}
 ```
+
+because $\lambda_k$ must be the middle-state probability $`P(X_t=k)`$
+under $`X_{t-1}\sim\pi`$. With stationary $\pi$ this is just $\pi$.
 
 Reconstruction in code is always the **weighted** CPD:
 
 ```python
 from hmm_lib.utils.jpt.hmm_jpt import reconstruct_jpt_from_OTpi
-P = reconstruct_jpt_from_OTpi(O, T, pi)  # [[π; A, B, C]]
+P = reconstruct_jpt_from_OTpi(O, T, pi)  # [[Tπ; A, B, C]]
 ```
+
+> **Paper note.** Brinkmann et al. (2025) print Form 2 as the
+> *unweighted* $[\![A,B,C]\!]$. That is an erratum: the tensor only sums
+> to $1$ with weights $\lambda=T\pi$ (equivalently $\lambda=\pi$ under
+> stationarity), or with those weights absorbed into a factor. See
+> [references](../references.md#ref-brinkmann2025).
 
 ### Equivalent “absorbed” form ($\lambda=\mathbf{1}$)
 
-One may fold $`\pi_k`$ into the first factor:
+One may fold $`(T\pi)_k`$ into the first factor:
 
 ```math
-\tilde A_{:k} := \pi_k\, A_{:k},
+\tilde A_{:k} := (T\pi)_k\, A_{:k},
 \qquad
 \lambda=\mathbf{1},
 \qquad
@@ -230,13 +252,13 @@ $\mathrm{diag}(T\pi)^{-1}$). Same tensor $\underline{\mathbf{P}}$.
 
 | Convention | $\lambda$ | First factor | Column of first factor |
 |------------|-----------|--------------|-------------------------|
-| **Form 2 (code / thesis)** | $\pi$ | $`A=P(Y_{t-1}\mid X_t)`$ | probability vector |
-| Absorbed | $\mathbf{1}$ | $`\tilde A_{:k}=\pi_k A_{:k}`$` | *unnormalized*; mass `$`\pi_k`$ |
+| **Form 2 (code / thesis)** | $T\pi$ | $`A=P(Y_{t-1}\mid X_t)`$ | probability vector |
+| Absorbed | $\mathbf{1}$ | $`\tilde A_{:k}=(T\pi)_k A_{:k}`$ | *unnormalized*; mass $`(T\pi)_k`$ |
 
 **Do not mix conventions.** Using Form-2 $A$ with $\lambda=\mathbf{1}$
-yields a per-component reweighting by $`1/\pi_k`$: total mass becomes $K$
-instead of $1$, and the bias depends on how non-uniform $\pi$ is. Always
-pair Form-2 $A$ with $\lambda=\pi$.
+yields a per-component reweighting by $`1/(T\pi)_k`$: total mass becomes
+$K$ instead of $1$, and the bias depends on how non-uniform the
+middle-state law is. Always pair Form-2 $A$ with $\lambda=T\pi$.
 
 ### ALS bookkeeping vs logged HMM JPT
 
@@ -273,18 +295,23 @@ L
 =
 \sum_{n=1}^{N}
 \bigl\|
-\widehat{P}^{(n)}
+{}^{(m)}\underline{\mathbf{P}}^{(n)}
 -
-[\![\pi;\, A^{(n)}, O^{(n)}, O^{(n)} T]\!]
+[\![T\pi;\, A^{(n)}, O^{(n)}, O^{(n)} T]\!]
 \bigr\|_F.
 ```
+
+The reference is the **empirical** tensor
+$^{(m)}\underline{\mathbf{P}}^{(n)}$ — the only tensor a solver sees —
+not the fitted rebuild $\widehat{\underline{\mathbf{P}}}^{(n)}$, which is
+the right-hand term.
 
 Unconstrained CP-ALS (per channel) is
 
 ```math
 \min_{A,B,C,\lambda}
 \bigl\|
-\widehat{P} - [\![\lambda; A,B,C]\!]
+{}^{(m)}\underline{\mathbf{P}} - [\![\lambda; A,B,C]\!]
 \bigr\|_F
 ```
 

@@ -10,7 +10,7 @@ comparison (that lives in [`../03_solvers.ipynb`](../03_solvers.ipynb)).
 python tests/demos/test_pipeline.py --save
 ```
 
-Files under `tests/output/demos/`:
+Files under `tests/output/plots/demos/`:
 
 | File | Content |
 |------|---------|

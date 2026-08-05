@@ -8,7 +8,7 @@ methods then blend that proposal with Form-2 structure.
 
 Code:
 
-- Unfolding: [`hmm_lib/core/jpt.py`](../../hmm_lib/core/jpt.py) (`unfold`)
+- Unfolding: [`hmm_lib/core/jpt/tensor.py`](../../hmm_lib/core/jpt/tensor.py) (`unfold`)
 - Khatri–Rao: [`hmm_lib/utils/math/projections.py`](../../hmm_lib/utils/math/projections.py)
 - ALS step: [`hmm_lib/utils/cpd/ops.py`](../../hmm_lib/utils/cpd/ops.py) (`als_update`)
 
@@ -21,13 +21,18 @@ Background: ([Kolda & Bader, 2009](../references.md#ref-kolda2009)).
 A 3-way tensor $P\in\mathbb{R}^{D\times D\times D}$ can be flattened
 into a matrix by fixing one mode as rows and merging the other two as
 columns. `unfold(P, mode)` uses NumPy C-order (last remaining index
-varies fastest):
+varies fastest).
 
-| Mode | Matrix shape | Rows correspond to |
-|------|--------------|--------------------|
-| 1 | $D\times D^2$ | first index $a$ |
-| 2 | $D\times D^2$ | second index $b$ |
-| 3 | $D\times D^2$ | third index $c$ |
+**Mode numbering.** Prose here is 1-based ($`P_{(1)},P_{(2)},P_{(3)}`$,
+following Kolda & Bader); the `mode` argument in code is **0-indexed**.
+So $`P_{(1)}`$ is `unfold(P, 0)`, $`P_{(2)}`$ is `unfold(P, 1)`, and
+$`P_{(3)}`$ is `unfold(P, 2)`.
+
+| $`P_{(n)}`$ | `mode` argument | Matrix shape | Rows correspond to |
+|-------------|-----------------|--------------|--------------------|
+| $`P_{(1)}`$ | `0` | $D\times D^2$ | first index $a$ |
+| $`P_{(2)}`$ | `1` | $D\times D^2$ | second index $b$ |
+| $`P_{(3)}`$ | `2` | $D\times D^2$ | third index $c$ |
 
 For the CP model $P\approx[\![A,B,C]\!]$ (absorbing $\lambda$ into a
 factor when convenient),
@@ -88,17 +93,20 @@ P_{(n)}(V\odot W)\,
 \bigl[(V^\top V)\ast(W^\top W)\bigr]^{\dagger}.
 ```
 
-This avoids forming the full $D^2\times K$ Khatri–Rao explicitly when
-implementations multiply carefully; the library’s `als_update` follows
-the standard CP-ALS normal-equation form.
+The Gram identity avoids inverting a $D^2\times K$ system, but the
+library’s `als_update` **does** build the full $D^2\times K$ Khatri–Rao
+matrix (`KR = khatri_rao(V, W)`) to form $`P_{(n)}(V\odot W)`$. Some CP
+implementations compute that product mode-wise to skip the explicit
+$V\odot W$; this one does not. At the $D$ used here the memory cost is
+minor, but it is the term that grows first with $D$.
 
 ### Mode wiring (must match `unfold`)
 
-| Update | Call |
-|--------|------|
-| $A$ | `als_update(P_{(1)}, B, C)` |
-| $B$ | `als_update(P_{(2)}, A, C)` |
-| $C$ | `als_update(P_{(3)}, A, B)` |
+| Update | Call | Unfolding |
+|--------|------|-----------|
+| $A$ | `als_update(P1, B, C)` | `P1 = unfold(P, 0)` |
+| $B$ | `als_update(P2, A, C)` | `P2 = unfold(P, 1)` |
+| $C$ | `als_update(P3, A, B)` | `P3 = unfold(P, 2)` |
 
 Swapping the Khatri–Rao order without changing the unfolding breaks the
 least-squares problem (documented in `als_update`).
@@ -107,8 +115,8 @@ least-squares problem (documented in `als_update`).
 
 After cycling modes, unconstrained CP-ALS typically absorbs column
 norms into $\lambda$ and renormalises factors. That bookkeeping
-$`\lambda_{\mathrm{ALS}}`$` is **not** the same as stationary `$\pi$ used
-when logging HMM JPTs ([CPD](../theory/cpd.md)).
+$`\lambda_{\mathrm{ALS}}`$ is **not** the same as the stationary $\pi$
+used when logging HMM JPTs ([CPD](../theory/cpd.md)).
 
 ---
 
@@ -123,7 +131,8 @@ P[a,b,c]
 \lambda_k\, A[a,k]\, B[b,k]\, C[c,k].
 ```
 
-For true HMM JPTs, pass $\lambda=\pi$.
+For true HMM JPTs, pass $\lambda=T\pi$ — which is $\pi$ whenever $\pi$ is
+stationary, as it is throughout this library ([CPD](../theory/cpd.md)).
 
 ---
 

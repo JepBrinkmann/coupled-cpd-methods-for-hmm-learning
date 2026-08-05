@@ -2,9 +2,9 @@
 
 **Almost every loss and score in this project is a Frobenius distance**,
 often normalised by $`\|\,\cdot\,\|_F`$ of a reference. Paper HMM error
-$C(T)$, $C(O)$, $`C_{\mathrm{total}}`$ is relative Frobenius after
-permutation alignment. JPT residuals and sampling floors use the same
-norm on tensors.
+$C(T)$, $C(O)$, $`C_{\mathrm{total}}`$ is relative Frobenius, reported
+on labels the caller has already aligned. JPT residuals and sampling
+floors use the same norm on tensors.
 
 Code: [`hmm_lib/utils/metrics/`](../../hmm_lib/utils/metrics/),
 [`hmm_lib/utils/jpt/hmm_jpt.py`](../../hmm_lib/utils/jpt/hmm_jpt.py).
@@ -55,7 +55,7 @@ paper metrics.
 
 ## Paper HMM error
 
-`hmm_error(true_hmm, result)` aligns state labels then reports
+`hmm_error(true_hmm, result)` reports
 ([Brinkmann et al., 2025](../references.md#ref-brinkmann2025)):
 
 ```math
@@ -77,6 +77,21 @@ C(T) + C(O).
 ```
 
 Optional $C(\pi)$ with `include_pi=True`.
+
+**`hmm_error` does not align state labels.** It compares $T$ to $\hat T$
+and $O^{(n)}$ to $\hat O^{(n)}$ entry for entry in whatever labelling the
+solver returned. Since state labels are arbitrary, the caller must align
+first:
+
+```python
+from hmm_lib.utils.matching.permutation import align_fit_result
+from hmm_lib.utils.metrics import hmm_error
+
+err = hmm_error(true_hmm, align_fit_result(result, true_hmm))
+```
+
+Skipping that step reports a near-worst-case error whenever the fit
+happens to land on a permuted labelling.
 
 **Alignment for evaluation** (`align_fit_result`) is separate from
 **internal** cross-channel $T$-matching during coupled / BCD iteration.
@@ -109,9 +124,18 @@ seeds at fixed $(K,D,N,m,\varepsilon,\mathrm{spread})$.
 \end{aligned}
 ```
 
-`jpt_error` wraps relative JPT reconstruction error for a fitted model.
-Logged solver curves typically use Form-2 reconstruction
-`reconstruct_jpt_from_OTpi` with $\lambda=\pi$
+`normalized_mismatch` is a **ratio of sums of per-channel Frobenius
+norms**, not the relative Frobenius norm of the channels stacked into one
+tensor. The two differ: stacking would give
+$`\sqrt{\sum_n\|\cdot\|_F^2}`$ in both numerator and denominator, whereas
+this metric sums the norms linearly. Summing keeps every channel's
+contribution on a comparable scale and prevents one large-norm channel
+from dominating the quadratic sum.
+
+`jpt_error` wraps relative JPT reconstruction error for a fitted model
+(single tensor, `frob_rel`). Logged solver curves typically use Form-2
+reconstruction `reconstruct_jpt_from_OTpi` with $\lambda=T\pi$, which is
+$\pi$ for the stationary $\pi$ solvers always use
 ([CPD](../theory/cpd.md)).
 
 ---

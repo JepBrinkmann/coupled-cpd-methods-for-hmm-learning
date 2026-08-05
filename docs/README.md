@@ -30,21 +30,24 @@ Usage pages are practical entry points.
    $\underline{\mathbf{P}}$ means empirical. See [JPT](theory/jpt.md) and
    [notation](theory/notation.md#joint-probability-tensors).
 
-3. **Structure.** Under the HMM, $P$ admits an exact **weighted rank-$K$
-   CPD** whose factors are functions of $(O,T,\pi)$ (Form 2), with
-   weights $\lambda=\pi$. See [CPD](theory/cpd.md).
+3. **Structure.** Under the HMM, $\underline{\mathbf{P}}$ admits an exact
+   **weighted rank-$K$ CPD** whose factors are functions of $(O,T,\pi)$
+   (Form 2), with weights $\lambda=T\pi$ — equal to $\pi$ for the
+   stationary $\pi$ used throughout. See [CPD](theory/cpd.md).
 
-4. **Learning.** CPD-family solvers fit empirical JPTs (with soft or hard
-   sharing of $T$ across channels). Baum–Welch instead maximises sequence
-   likelihood. See [solvers overview](solvers/overview.md).
+4. **Learning.** Coupled JPT solvers are a **fit block × coupling block**
+   product (IDs `1a`–`3h`). Uncoupled CPD and Baum–Welch stay outside that
+   grid. See [solvers overview](solvers/overview.md) and
+   [combo taxonomy](solvers/combo_taxonomy.md).
 
 5. **Difficulty.** Emission means and signal variance set geometry
    $\kappa=\sigma/\Delta\mu$; Frobenius column overlap $\phi(O)$ scores
    how confusable the states are. See
    [emission geometry](theory/emission_difficulty.md).
 
-6. **Evaluation.** After aligning state labels, report relative Frobenius
-   errors $C(T)$, $C(O)$, $`C_{\mathrm{total}}`$. See
+6. **Evaluation.** Align state labels with `align_fit_result` (`hmm_error`
+   will not do it for you), then report relative Frobenius errors
+   $C(T)$, $C(O)$, $`C_{\mathrm{total}}`$. See
    [norms](math/norms.md) and
    [permutation matching](permutation_matching.md).
 
@@ -72,13 +75,16 @@ Usage pages are practical entry points.
 
 | Page | Contents |
 |------|----------|
-| [Overview](solvers/overview.md) | Taxonomy and when to use which method |
-| [Combo taxonomy](solvers/combo_taxonomy.md) | Fit × coupling (1–5 / a–f), layout, staged experiments |
-| [UncoupledCPD](solvers/uncoupled.md) | Independent CP-ALS per channel |
-| [CoupledCPD](solvers/coupled.md) | Soft $\alpha$-blend (paper method) |
-| [Coupled ALS+NNLS](solvers/coupled_als_nnls.md) | Soft factors, joint NNLS $T$ |
-| [Hard BCD](solvers/hard_bcd.md) | PINV / NNLS / Mirror |
-| [Structured BCD](solvers/structured.md) | $A=BG$, $C=BH$ |
+| [Overview](solvers/overview.md) | Fit × coupling mental model; when to use which |
+| [Combo taxonomy](solvers/combo_taxonomy.md) | Fit **1–3** × coupling **a–h**; layout; staged experiments |
+| [Fit blocks](solvers/fit_blocks.md) | Math for als / struct / extrap (+ experimental delayed / bcd / joint) |
+| [Coupling blocks](solvers/coupling_blocks.md) | Math for soft / nnls / pinv / mirror / manifold / form2 / consensus / perm_joint |
+| [Promising sweeps](solvers/promising_sweep_plan.md) | Axis coverage for `Uncoupled, 1a, 1b, 2c, 3c` |
+| [UncoupledCPD](solvers/uncoupled.md) | Independent CP-ALS (standalone) |
+| [CoupledCPD](solvers/coupled.md) | Legacy **1a** — als/soft (paper method) |
+| [Coupled ALS+NNLS](solvers/coupled_als_nnls.md) | Legacy **1b** — als/nnls |
+| [Hard BCD](solvers/hard_bcd.md) | `bcd+{stacked_nnls,stacked_pinv,stacked_mirror}` — experimental in taxonomy v2, no numbered ID |
+| [Structured BCD](solvers/structured.md) | Legacy **2b** (was 4b) — struct/nnls |
 | [Baum–Welch](solvers/baum_welch.md) | Classical EM baseline |
 
 ## Usage

@@ -1,10 +1,23 @@
 # UncoupledCPD
 
+**Standalone** (outside the coupled fit × coupling grid —
+[combo taxonomy](combo_taxonomy.md)).
+
 **Independent CP-ALS on each channel’s JPT.** No shared $T$ during
 optimization; channels are reconciled only after fitting. This is the
 baseline that ignores the multivariate structure until the end.
 
-Code: [`hmm_lib/solvers/cpd/uncoupled.py`](../../hmm_lib/solvers/cpd/uncoupled.py).
+Code: [`hmm_lib/solvers/legacy/uncoupled.py`](../../hmm_lib/solvers/legacy/uncoupled.py).
+There is no `hmm_lib/solvers/cpd/uncoupled.py`; `hmm_lib/solvers/cpd/`
+only re-exports the class. The public import is
+
+```python
+from hmm_lib.solvers import UncoupledCPD
+```
+
+which resolves through `hmm_lib/solvers/cpd/__init__.py` to the legacy
+module. Unlike the coupled solvers, this one is a standalone class — it
+does not go through `JPTSolver` or the fit/coupling registry.
 
 ---
 
@@ -70,8 +83,28 @@ T^{(n)}\leftarrow\psi\bigl(\mathrm{pinv}(B^{(n)})\,C^{(n)}\bigr),\qquad
 ```
 
 `reconcile_uncoupled_channels` then aligns state permutations across
-channels (via $T$-matching) and averages the aligned $T^{(n)}$ into
-one shared $\hat T$ ([permutation matching](../permutation_matching.md)).
+channels (via $T$-matching, reference channel $0$) and averages the
+aligned $T^{(n)}$ into one shared $\hat T$
+([permutation matching](../permutation_matching.md)).
+
+### $\pi$: the one real difference from the coupled solvers
+
+This is the **only** solver that estimates $\pi$ from CP data rather than
+from $T$. `cpd_factors_to_hmm` reads the per-channel initial distribution
+straight off the normalized CP weights,
+$\pi^{(n)}=\lambda^{(n)}/\mathbf{1}^{\top}\lambda^{(n)}$.
+
+Every coupled combo instead sets $\pi\leftarrow\mathrm{stationary}(T)$
+after each coupling step (and at init), never touching $\lambda$. So a
+coupled fit assumes the chain is started in equilibrium; `UncoupledCPD`
+does not have to.
+
+**Caveat on the returned value.** The $\lambda$-based $\pi^{(n)}$ is
+per-channel and is used for the per-channel diagnostics, but the $\pi$ in
+the final `FitResult` is $\mathrm{stationary}(\hat T)$, computed by
+`reconcile_uncoupled_channels` after averaging. The $\lambda$ estimate
+therefore does not survive into the reported parameters — if you want it,
+read it before reconciliation.
 
 ---
 

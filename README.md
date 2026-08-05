@@ -32,15 +32,15 @@ See [tests/README.md](tests/README.md) for sweep and analysis commands, and
 
 ---
 
-## Methods: what differs
+## Methods: fit × coupling
 
 All tensor methods start from the same observation model: **N channels** share
 one transition matrix $T$ and stationary $\pi$, but each channel has its
-own emission matrix $O^{(n)}$. Empirical 3-way JPTs $P^{(n)}$ admit a
-**weighted** rank-$K$ CPD
+own emission matrix $O^{(n)}$. Empirical 3-way JPTs
+$^{(m)}\underline{\mathbf{P}}^{(n)}$ admit a **weighted** rank-$K$ CPD
 
 ```math
-P^{(n)}
+^{(m)}\underline{\mathbf{P}}^{(n)}
 \approx [[\lambda;\, A^{(n)}, B^{(n)}, C^{(n)}]]
 = \sum_{k=1}^{K} \lambda_k\,
   A^{(n)}_{:k}\otimes B^{(n)}_{:k}\otimes C^{(n)}_{:k},
@@ -50,173 +50,113 @@ with $\lambda=\pi$ scaling the rank-1 terms. HMM structure:
 $B^{(n)}=O^{(n)}$, $C^{(n)}\approx O^{(n)} T$, and $A^{(n)}$ the Form-2
 factor built from $(O^{(n)}, T, \pi)$.
 
-The solvers differ in **how hard they enforce a single shared $T$** and in
-**which algebraic step updates each block**.
+Coupled JPT solvers are a **product of two independent axes**:
+
+| Axis | What it does | IDs |
+|------|--------------|-----|
+| **Fit block** | Update $(A,O,C)$ against the JPT | **1–6** (`als`, `delayed`, `bcd`, `struct`, `joint`, `extrap`) |
+| **Coupling block** | Align channels and impose a shared $T$ | **a–g** (`soft`, `nnls`, `pinv`, `mirror`, `manifold`, `form2`, `consensus`) |
+
+Combo ID = `{fit}{coupling}` (e.g. **`1a`** = als/soft, **`2c`** = struct/pinv,
+**`3c`** = extrap/pinv). Legend form: `1a — als/soft`. Math and full matrix:
+[`docs/solvers/combo_taxonomy.md`](docs/solvers/combo_taxonomy.md),
+[`fit_blocks.md`](docs/solvers/fit_blocks.md),
+[`coupling_blocks.md`](docs/solvers/coupling_blocks.md).
+
+`UncoupledCPD` and `BaumWelch` stay **outside** that grid (no composable
+coupling loop).
 
 ```
 sequences / JPTs
     │
-    ├─ BaumWelch ──────────────── classical EM (not CPD)
-    │     default: multistream (shared T, product emissions)
+    ├─ BaumWelch ──────────────── classical EM (not a JPT tensor fit)
     │
-    └─ CPD family
-         ├─ UncoupledCPD ──────── no shared T during fit
-         ├─ CoupledCPD ────────── soft shared T (α-blend + average)
-         ├─ Coupled_ALS_NNLS_CPD  soft A/B/C, joint NNLS for T
-         └─ hard BCD (one joint T each outer iteration)
-              ├─ PINV_BCD_CPD       T ← stacked pseudoinverse
-              ├─ NNLS_BCD_CPD       T ← stacked nonnegative LS
-              ├─ Mirror_BCD_CPD     O/T ← mirror descent (+ LS mix)
-              └─ Structured_BCD_CPD A=BG, C=BH structured factors
+    └─ JPT-based
+         ├─ UncoupledCPD ──────── CP-ALS per channel; reconcile T after fit
+         │
+         └─ Coupled combos ────── fit × coupling (composable registry)
+              fit:     1 als | 2 delayed | 3 bcd | 4 struct | 5 joint | 6 extrap
+              coupling: a soft | b nnls | c pinv | d mirror | e manifold | f form2 | g consensus
+              examples: 1a (paper Coupled), 1b (ALS+NNLS), 2c, 3c, …
 ```
+
+### Default promising panel
+
+Sweeps / demos default to:
+
+`Uncoupled`, **`1a`**, **`1b`**, **`2c`**, **`3c`** (+ optional `BW_multistream`).
+
+Legacy Coupled CPD (**`1a`**) is always kept as the coupled baseline even
+when stronger variants are present.
+
+### Fit blocks (short)
+
+| ID | Short | Idea |
+|----|-------|------|
+| **1** | als | Soft CP-ALS with $\alpha$-blend of $A,C$ toward Form-2 |
+| **2** | delayed | Same as als, delayed structure pull |
+| **3** | bcd | Form-2 BCD: store $(O,T,\pi)$; $A,C$ derived; mode-2 LS for $O$ |
+| **4** | struct | Hybrid: α-ALS on ephemeral $A,C$, then mode-2 for $O$ |
+| **5** | joint | Soft ALS with dualized Form-2 / $OT$ targets |
+| **6** | extrap | ALS with Nesterov-style momentum on $T$ |
+
+### Coupling blocks (short)
+
+| ID | Short | Shared-$T$ step |
+|----|-------|-----------------|
+| **a** | soft | Per-channel probes $T^{(n)}\approx\mathrm{pinv}(O)C$; $\rho$-average |
+| **b** | nnls | Stacked nonnegative LS |
+| **c** | pinv | Stacked pseudoinverse |
+| **d** | mirror | LS + mirror descent on simplex columns |
+| **e** | manifold | Product-simplex projected gradient |
+| **f** | form2 | Combined Form-2 / mode-1+3 targets |
+| **g** | consensus | Soft + stacked probes with consensus keep |
+
+Default cross-channel alignment matches probes to the previous shared $T$
+(`align_reference="prev_T"`).
+
+### Legacy class names → combo IDs
+
+Named classes are thin wrappers around the registry:
+
+| Legacy class | Combo | Legend |
+|--------------|-------|--------|
+| `CoupledCPD` | **1a** | als/soft |
+| `Coupled_ALS_NNLS_CPD` | **1b** | als/nnls |
+| `NNLS_BCD_CPD` | **3b** | bcd/nnls |
+| `PINV_BCD_CPD` | **3c** | bcd/pinv |
+| `Mirror_BCD_CPD` | **3d** | bcd/mirror |
+| `Structured_BCD_CPD` | **4b** | struct/nnls |
+
+Prefer taxonomy IDs / `make_named_solver("1b", …)` in new code and sweeps.
 
 ### UncoupledCPD
 
-Fit each channel independently with plain CP-ALS:
-
-```math
-P^{(n)} \approx [\![\lambda; A,B,C]\!],
-\quad
-T^{(n)} \approx \mathrm{pinv}(B)C,
-\quad
-O^{(n)} = B.
-```
-
-HMM parameters are recovered **after** fitting, then permutations are
-reconciled across channels.
-
-- **Coupling:** none during optimization
-- **Use as:** baseline that ignores the shared-$T$ structure until the end
-
-### CoupledCPD (paper method)
-
-Soft coupling. Each outer iteration, for every channel:
-
-```math
-\begin{aligned}
-A &\leftarrow \psi\bigl(\alpha\, A_{\mathrm{ALS}} + (1-\alpha)\,\mathrm{Form2}(B,T,\pi)\bigr), \\
-B &\leftarrow \psi(B_{\mathrm{ALS}}), \\
-C &\leftarrow \psi\bigl(\alpha\, C_{\mathrm{ALS}} + (1-\alpha)\, B T\bigr).
-\end{aligned}
-```
-
-Then form per-channel $T^{(n)} \approx \mathrm{pinv}(B)C$, align permutations,
-and set the shared $T$ to a **ρ-momentum average** of those estimates.
-
-- **Coupling:** soft (α-blend toward structure; $T$ is an average, not a joint solve)
-- **Use as:** main soft-coupled reference from the paper
-
-### Coupled_ALS_NNLS_CPD
-
-Same soft **A / B / C** loop as `CoupledCPD`, but the $T$ step is a **single
-stacked nonnegative least-squares** solve across channels
-
-```math
-\min_T \bigl\| C_{\mathrm{stack}} - B_{\mathrm{stack}} T \bigr\|_F
-\quad\text{(column-wise NNLS)}
-```
-
-instead of averaging $\mathrm{pinv}(B)C$. Optional ρ-momentum and λ_T
-shrinkage toward $I_K$.
-
-- **Coupling:** hybrid — soft factors, harder joint $T$
-- **Use as:** bridge between CoupledCPD and the hard BCD family
-
-### Hard block-coordinate methods (shared idea)
-
-`PINV_BCD_CPD`, `NNLS_BCD_CPD`, `Mirror_BCD_CPD`, and `Structured_BCD_CPD`
-all keep **one** shared $T$ inside the loop. Typical outer iteration:
-
-1. Update emissions $O^{(n)}$ (or structured factors) with $T$ held fixed
-2. Align channel state labellings
-3. Update the shared $T$ from stacked mode-3 targets $C_{\mathrm{hat}}^{(n)} \approx O^{(n)} T$
-
-They differ only in the **block solvers** used for $O$ and $T$.
-
-#### PINV_BCD_CPD
-
-- **O block:** mode-2 ALS with Form-2 $A$ and $C=OT$
-- **T block:** closed-form stacked pseudoinverse
-- Optional `λ_T` Tikhonov shrink toward $I_K$, optional Nesterov momentum
-
-```math
-T \leftarrow \mathrm{pinv}(O_{\mathrm{stack}})\,C_{\mathrm{stack}}
-```
-
-Main hard-coupled baseline. Fast $T$ step; can be unstable when emissions
-overlap (low emission spread).
-
-#### NNLS_BCD_CPD
-
-Same skeleton as `PINV_BCD_CPD`, but **T** is solved with **column-wise
-nonnegative least squares** before projecting to a stochastic matrix.
-Enforces nonnegativity in the least-squares step itself (stricter than
-“pinv then clip”).
-
-#### Mirror_BCD_CPD
-
-Same hard shared-$T$ BCD idea, but **O** and **T** updates mix a least-squares
-proposal with **mirror descent (exponentiated gradient)** on the probability
-simplex. Stays on simplex constraints by construction; `ls_weight` blends
-LS vs mirror steps.
-
-#### Structured_BCD_CPD
-
-Hardest structural form of the CPD:
-
-```math
-A = B G,\qquad B = O,\qquad C = B H
-```
-
-with
-```math
-G = \mathrm{diag}(\pi)\,T^\top\,\mathrm{diag}(T\pi)^{-1},
-\qquad H = T.
-```
-Per channel: α-blend modes 1 and 3 toward that structure, then a mode-2 block
-for $B$; then stacked **NNLS** for shared $T$.
+Independent CP-ALS per channel; recover $T^{(n)}$ from $B,C$ after fit;
+reconcile permutations. Baseline that ignores shared-$T$ until the end.
 
 ### BaumWelch
 
-Classical EM on **discrete categorical** emissions (PMFs), not continuous PDFs
-and not tensor CPD.  Three modes:
-
-- `multistream` (default) — shared $T$ with product emissions
-  $P(y_t\mid x_t)=\prod_n O^{(n)}(y_t^{(n)}\mid x_t)$.  One scaled
-  forward–backward for all channels (true coupled EM).  Pure NumPy; no
-  external HMM backend.  After fitting, $\pi$ is set to the stationary
-  distribution of $T$ (matches the stationary JPT / CPD evaluation).
-- `independent` — one univariate HMM per channel, then align/average $T$
-- `joint` — compound alphabet of size $D^N$ (expensive)
-
-For `independent` / `joint` only, choose backend `hmmlearn` (default) or
-`pomegranate` (`pip install 'pomegranate>=1.0'`).  Multistream ignores backend.
-
-`multistream` is the fair classical counterpart to the coupled CPD methods.
-It often matches or slightly beats CPD accuracy in mild, high-$m$ regimes,
-but is typically much slower.  Prefer it over `independent` for multivariate
-comparisons.
+Classical EM on discrete categorical emissions (not tensor CPD). Default
+`multistream`: shared $T$, product emissions, NumPy forward–backward.
+Fair classical counterpart to coupled JPT methods; usually slower.
 
 ```python
 from hmm_lib.solvers import BaumWelch
-
 bw = BaumWelch(K=4, mode="multistream", max_iter=100)
-result_bw = bw.fit(data, D=hmm.D)  # raw sequences, not JPTs
+result_bw = bw.fit(data, D=hmm.D)  # sequences, not JPTs
 ```
 
 ### Practical cheat sheet
 
-| Method | Shared $T$ | Factor updates | $T$ update |
-|--------|--------------|----------------|--------------|
-| `UncoupledCPD` | after fit only | independent ALS | recovered from $B,C$ |
-| `CoupledCPD` | soft | α-blended ALS | average of per-channel pinv |
-| `Coupled_ALS_NNLS_CPD` | soft factors / hard $T$ | α-blended ALS | stacked NNLS |
-| `PINV_BCD_CPD` | hard | mode-2 ALS for $O$ | stacked pinv |
-| `NNLS_BCD_CPD` | hard | mode-2 ALS for $O$ | stacked NNLS |
-| `Mirror_BCD_CPD` | hard | mirror + LS mix | mirror + LS mix |
-| `Structured_BCD_CPD` | hard | structured $A,B,C$ | stacked NNLS |
-| `BaumWelch` (`multistream`) | hard (EM) | product-emission FB | EM M-step |
-| `BaumWelch` (`independent`) | after align | per-channel FB | average of aligned $T$ |
+| Method | Fit | Coupling | Shared $T$ |
+|--------|-----|----------|------------|
+| `Uncoupled` | als (per ch.) | *(post-hoc)* | after fit |
+| **1a** | als | soft | soft average of probes |
+| **1b** | als | nnls | hard stacked NNLS |
+| **2c** | struct | pinv | hard stacked pinv |
+| **3c** | extrap | pinv | hard stacked pinv |
+| `BW_multistream` | *(EM)* | *(EM)* | EM M-step |
 
 ---
 
@@ -224,46 +164,44 @@ result_bw = bw.fit(data, D=hmm.D)  # raw sequences, not JPTs
 
 ```python
 from hmm_lib import HMM, sample_hmm, JPTBuilder
-from hmm_lib.solvers import CoupledCPD, PINV_BCD_CPD, UncoupledCPD, BaumWelch
-from hmm_lib.utils import hmm_error, jpt_error
+from hmm_lib.solvers import UncoupledCPD, BaumWelch
+from hmm_lib.solvers.coupled.registry import make_named_solver
+from hmm_lib.utils import hmm_error
 
 hmm = HMM.random(K=4, D=30, N=5, epsilon=0.1)
 data = sample_hmm(hmm, m=100_000)
 jpts = JPTBuilder.empirical_set(data, D=hmm.D).arrays()
 
-result = CoupledCPD(K=4, alpha=0.95, rho=0.85).fit(jpts)
-result2 = PINV_BCD_CPD(K=4, max_iter=500, lambda_T=0.0).fit(jpts)
-result_bw = BaumWelch(K=4, mode="multistream").fit(data, D=hmm.D)
+# Taxonomy IDs (preferred)
+r_1a = make_named_solver("1a", K=4).fit(jpts)   # legacy Coupled / als/soft
+r_1b = make_named_solver("1b", K=4).fit(jpts)   # als/nnls
+r_2c = make_named_solver("2c", K=4).fit(jpts)   # struct/pinv
+r_u  = UncoupledCPD(K=4).fit(jpts)
+r_bw = BaumWelch(K=4, mode="multistream").fit(data, D=hmm.D)
 
-print(hmm_error(hmm, result))
-print(hmm_error(hmm, result2))
-print(hmm_error(hmm, result_bw))
+print(hmm_error(hmm, r_1b))
 ```
+
+Legacy classes (`CoupledCPD`, `PINV_BCD_CPD`, …) still work as aliases of
+the same combos.
 
 ## Demo pipeline
 
-Compare solvers on one synthetic HMM and save diagnostic plots:
+Compare the promising panel on one synthetic HMM and save diagnostic plots:
 
 ```bash
 python tests/demos/test_pipeline.py --save
 # CPD only (skip BW):
 python tests/demos/test_pipeline.py --save --m-baum-welch 0
-# Multistream + independent BW (both use full -m unless capped):
+# Multistream + independent BW:
 python tests/demos/test_pipeline.py --save --bw-mode both
-# Independent only, optionally capped / hmmlearn backend:
-python tests/demos/test_pipeline.py --save --bw-mode independent \
-  --m-baum-welch 50000 --bw-backend hmmlearn
 ```
 
-Interactive twin with inline plots: `tests/demos/demo_pipeline.ipynb`.
+Panel: `Uncoupled`, `1a`, `1b`, `2c`, `3c`, optional BW. Interactive twin:
+`tests/demos/demo_pipeline.ipynb`.
 
-Default `--bw-mode multistream` runs `BW_multistream` on the same sample
-budget as `-m`.  Cap with `--m-bw-multistream`; skip all BW with
-`--m-baum-welch 0`.  Independent/joint modes use `--m-baum-welch` as their
-sample cap (default: same as `-m`).
-
-`PINV_BCD_CPD` and `Structured_BCD_CPD` use **cold start** by default.
-Pass `--hard-warm-start` to initialize them from the Coupled fit.
+Default `--bw-mode multistream` uses the same sample budget as `-m`.
+Pass `--hard-warm-start` to initialize `1b`/`2c`/`3c` from the `1a` fit.
 
 ## JPT vs sample size (`jpt_vs_samples`)
 
@@ -284,7 +222,7 @@ python -m tests.analysis.jpt_vs_samples \
   --m-min 100 --m-max 100000000 --n-points 20
 ```
 
-Output: `tests/output/analysis/jpt_vs_samples.png`.
+Output: `tests/output/plots/analysis/jpt_vs_samples.png`.
 
 ## HMM data overview (`hmm_data_overview`)
 
@@ -297,7 +235,7 @@ coloured by emitting state.
 python -m tests.analysis.hmm_data_overview
 ```
 
-Output: `tests/output/analysis/hmm_data_overview.png`.
+Output: `tests/output/plots/analysis/hmm_data_overview.png`.
 
 ## JPT noise tensor gallery (`jpt_noise_tensors`)
 
@@ -310,7 +248,7 @@ python -m tests.analysis.jpt_noise_tensors
 python -m tests.analysis.jpt_noise_tensors --m 2000000 --snr-values 100 10 1 0.5 0.1
 ```
 
-Output: `tests/output/analysis/jpt_noise_tensors.png`.
+Output: `tests/output/plots/analysis/jpt_noise_tensors.png`.
 
 Walkthrough (HMM data + samples + gallery + recovery):
 [`notebooks/experiments/jpt_sampling_and_noise.ipynb`](notebooks/experiments/jpt_sampling_and_noise.ipynb).
@@ -330,7 +268,7 @@ python -m tests.analysis.jpt_noise_recovery
 python -m tests.analysis.jpt_noise_recovery --m 2000000 --n-trials 5
 ```
 
-Output: `tests/output/analysis/jpt_noise_recovery.png` (1×2: tensor
+Output: `tests/output/plots/analysis/jpt_noise_recovery.png` (1×2: tensor
 post-process | data pre-process vs SNR).
 
 Background: [JPT sampling floor](docs/theory/jpt.md#sampling-floor-and-convergence),
@@ -355,15 +293,15 @@ python -m tests.sweeps.sweep_samples --include-bw --bw-max-samples 100000
 `sweep_noise` sweeps additive observation-noise variance
 $\sigma_n^2 / \sigma_{\mathrm{sig}}^2 \in [0, 5]$ (20 points by default) for
 continuous→bin emissions (`D=30`). Output:
-`tests/output/sweeps/sweep_noise.png` and per-trial checkpoint
-`tests/output/sweeps/sweep_noise.json`.
+`tests/output/plots/sweeps/sweep_noise.pdf` and per-trial checkpoint
+`tests/output/data/sweeps/sweep_noise.json`.
 
 All standard sweeps checkpoint per-trial errors/times to JSON after every
 trial (crash-safe `--resume`). Replot without refitting:
 
 ```bash
-python -m tests.analysis.replot_sweep tests/output/sweeps/sweep_noise.json
-python -m tests.sweeps.sweep_noise --replot-from tests/output/sweeps/sweep_noise.json
+python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json
+python -m tests.sweeps.sweep_noise --replot-from tests/output/data/sweeps/sweep_noise.json
 ```
 
 Run from the repository root (`pip install -e .` recommended). Scripts under
@@ -377,7 +315,7 @@ bash tests/run_overnight.sh --list
 bash tests/run_overnight.sh --phase 1          # today
 bash tests/run_overnight.sh --phase 2          # tomorrow
 # or detached:
-nohup bash tests/run_overnight.sh --phase 1 >> tests/output/overnight/nohup.log 2>&1 &
+nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
 ```
 
 `--phase 1`: states, emissions, epsilon, emission_spread, noise, lambda_T  

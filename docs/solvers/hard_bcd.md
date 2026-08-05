@@ -1,202 +1,114 @@
-# Form-2 block coordinate descent (PINV / NNLS / Mirror)
+# Form-2 BCD — experimental (`bcd` × stacked couplings)
 
-**Not CP-ALS.** These solvers work directly in HMM parameters
-$(O^{(n)},T,\pi)$. They never maintain free CP factor matrices
-$A^{(n)},C^{(n)}$: those are **derived** each step from Form-2
-($A=\mathrm{Form2}(O,T,\pi)$, $C=OT$). The fit alternates a mode-2 LS
-block on $P_{(2)}$ for $O^{(n)}$ and a stacked LS block for shared $T$
-(using mode-3 LS targets $C_{\mathrm{hat}}^{(n)}$ from $P_{(3)}$).
-Mode-1 ($P_{(1)}$) is never used. Variants differ only in how the
-stacked $C_{\mathrm{hat}}\approx OT$ system is solved.
+**Status:** **experimental** (taxonomy v2). No fit number. Screened on
+the mild panel; fragile cold-start and collapse under soft / pinv /
+consensus couplings. Kept in code and math docs; not on the promising
+overnight panel until a major redesign.
 
-For CP-ALS methods with hard shared $T$, see
-[Structured_BCD_CPD](structured.md). For the full taxonomy see
-[overview](overview.md).
+**Do not call this "fit 3".** Under v1 it was numbered **3**; in v2 fit
+**3** is `extrap` (`cpd_als_extrap`) and the competitive ID **`3c`** is
+extrap/pinv, **not** PINV_BCD. Refer to these solvers by registry key
+only.
 
-Codes:
+## Construction
 
-- [`pinv_bcd.py`](../../hmm_lib/solvers/cpd/pinv_bcd.py) — `PINV_BCD_CPD`
-- [`nnls_bcd.py`](../../hmm_lib/solvers/cpd/nnls_bcd.py) — `NNLS_BCD_CPD`
-- [`mirror_bcd.py`](../../hmm_lib/solvers/cpd/mirror_bcd.py) — `Mirror_BCD_CPD`
+```python
+from hmm_lib.solvers.coupled.registry import make_named_solver, make_solver
 
-For $A=BG$, $C=BH$ structure on top of hard BCD, see
-[Structured_BCD_CPD](structured.md).
+make_solver("bcd", "stacked_pinv", K=4, max_iter=500)
+make_named_solver("bcd+stacked_pinv", K=4, max_iter=500)   # registry key
+make_named_solver("pinv_bcd", K=4, max_iter=500)           # legacy name
+```
+
+| Legacy class | Registry key | Legacy combo name | Coupling |
+|--------------|--------------|-------------------|----------|
+| `NNLS_BCD_CPD` | `bcd+stacked_nnls` | `nnls_bcd` | **b** `stacked_nnls` |
+| `PINV_BCD_CPD` | `bcd+stacked_pinv` | `pinv_bcd` | **c** `stacked_pinv` |
+| `Mirror_BCD_CPD` | `bcd+stacked_mirror` | `mirror_bcd` | **d** `stacked_mirror` |
+
+`mirror_bcd` additionally defaults to `init="identity_perturbed"` on the
+named path. Nothing stops you pairing `bcd` with any other coupling —
+`bcd+perm_joint` is in fact its best mild cell.
+
+For hybrid CP-ALS-style $O$ updates with a hard shared $T$, see
+[Structured_BCD_CPD](structured.md) (**2b** / **2c**).
+Full grid: [overview](overview.md). Math:
+[fit blocks — `bcd`](fit_blocks.md#bcd-short-bcd--experimental),
+[coupling blocks](coupling_blocks.md).
+
+Legacy shims live under [`hmm_lib/solvers/cpd/`](../../hmm_lib/solvers/cpd/);
+the block itself is `hmm_lib/solvers/coupled/fit/bcd.py`.
 
 ---
 
-## Shared BCD skeleton
+## What "BCD" means here
 
-Variables: shared $T,\pi$ and per-channel emissions $O^{(n)}$.
-Form-2 factors are **recomputed**, not stored:
-
-```math
-A^{(n)}=\mathrm{Form2}(O^{(n)},T,\pi),\qquad C^{(n)}=O^{(n)}T.
-```
-
-Each outer iteration:
-
-1. **Block $O$** — mode-2 LS on $P_{(2)}$ for $O^{(n)}$, with $A,C$ fixed
-   from current $(T,\pi)$ as above.
-2. **Align** — match channel labellings (via $T^{(n)}$ probes or $C$).
-3. **Block $T$** — mode-3 LS on $P_{(3)}$ gives $C_{\mathrm{hat}}^{(n)}$;
-   update shared $T$ from stacked $C_{\mathrm{hat}}^{(n)}\approx O^{(n)}T$.
-4. $\pi\leftarrow\mathrm{stationary}(T)$; log reconstruction loss.
-
-### Reconstruction loss logged
+The fit block works in HMM parameters $(O^{(n)},T,\pi)$: during the $O$
+update it does **not** treat $A,C$ as free CP factors, but plugs in the
+Form-2 quantities
 
 ```math
-L
-=
-\sum_{n=1}^{N}
-\bigl\|
-\widehat{P}^{(n)}
--
-[\![\pi;\, A^{(n)}, O^{(n)}, O^{(n)} T]\!]
-\bigr\|_F.
-```
-
-### Optional identity shrink on $T$
-
-```math
-T\leftarrow (1-w)T_{\mathrm{LS}}+w\,I_K,
+A_{\mathrm{tmp}}=\mathrm{Form2}(O^{(n)},T,\pi),
 \qquad
-w=\frac{\lambda_T}{1+\lambda_T}.
+C_{\mathrm{tmp}}=O^{(n)}T,
 ```
 
-Also common: Nesterov-style `momentum_beta` on $T`, `min_col_sum` dead
-column revival, `simplex_proj` in `{"abs","exact"}`
-([projections](../math/projections.md)).
+and solves mode-2 least squares for $O^{(n)}$ (repeated `o_passes`
+times), with $T,\pi$ fixed.
+
+## State: $A$, $O$, $C$ are persisted, not derived
+
+`BCDFit` **writes all three factors to `SolverState`** at the end of each
+step:
+
+```math
+A^{(n)}\leftarrow\psi\bigl(\mathrm{Form2}(O^{(n)},T,\pi)\bigr),
+\qquad
+C^{(n)}\leftarrow\psi\bigl(\texttt{mode3\_C\_target}(P^{(n)}_{(3)},O^{(n)},T,\pi)\bigr).
+```
+
+Two corrections to earlier descriptions of this page:
+
+1. **$A,C$ are not "ephemeral" or "recomputed each step by the
+   coupling".** They live on state exactly like every other fit block's
+   output; the composable driver has no separate path for BCD. The
+   Form-2 plugs $A_{\mathrm{tmp}},C_{\mathrm{tmp}}$ above are local
+   variables inside the $O$ solve and are not what gets stored.
+2. **$C \ne OT$.** The stored $C$ is `mode3_C_target`, i.e. a mode-3 ALS
+   solve against the data with a Form-2 $A$. Storing $C=OT$ would make
+   the stacked couplings solve
+   $\min_T\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_F$ against a
+   residual they constructed themselves — they would return the $T$ they
+   were handed, and the coupling would be a no-op.
+
+$O$ additionally passes through dead-column revival (`min_col_sum`).
 
 ---
 
-## PINV_BCD_CPD
+## Mild results (measured)
 
-Fast closed-form $T$ via stacked pseudoinverse. Can be unstable when
-emissions heavily overlap.
+Medians over 5 runs, $K{=}4$, $D{=}30$, $N{=}5$, $m{=}10^6$:
 
-### $O$ block
+| Combo | $C_{\mathrm{total}}$ |
+|-------|----------------------|
+| `bcd+perm_joint` | $0.116$ |
+| `bcd+stacked_nnls` | $0.154$ |
+| `bcd+manifold_pg` | $0.243$ |
+| `bcd+stacked_pinv` | $0.989$ |
+| `bcd+stacked_mirror` | $1.385$ |
+| `bcd+probe_consensus` | $1.531$ |
+| `bcd+soft_probe` | $1.537$ |
+| `bcd+combined_form2` | $1.562$ |
 
-For each channel, with $A=\mathrm{Form2}(O,T,\pi)$ and $C=OT$ **derived**
-(not free CP factors), run mode-2 LS on the unfolding $P_{(2)}$
-(optionally `o_passes` times):
-
-```math
-O^{(n)}
-\leftarrow
-\psi\Bigl(
-\arg\min_X
-\| \widehat{P}^{(n)}_{(2)} - X\,(A\odot C)^\top \|_F^2
-\Bigr).
-```
-
-### $T$ block — stacked pseudoinverse
-
-```math
-O_{\mathrm{stack}}
-=
-\begin{bmatrix} O^{(1)}\\ \vdots\\ O^{(N)} \end{bmatrix},
-\quad
-C_{\mathrm{stack}}
-=
-\begin{bmatrix} C_{\mathrm{hat}}^{(1)}\\ \vdots\\ C_{\mathrm{hat}}^{(N)} \end{bmatrix},
-```
-
-```math
-\min_T
-\| C_{\mathrm{stack}} - O_{\mathrm{stack}} T \|_F
-\quad\Longrightarrow\quad
-T\leftarrow \mathrm{pinv}(O_{\mathrm{stack}})\, C_{\mathrm{stack}},
-```
-
-then $\psi$ (and optional $`\lambda_T`$ shrink).
-
-```python
-from hmm_lib.solvers import PINV_BCD_CPD
-PINV_BCD_CPD(K=4, max_iter=500, lambda_T=0.0).fit(jpts)
-```
+Even the best cell is roughly $8\times$ worse than **1b** ($0.027$), which
+is why the family is demoted. The spread also shows the failure is
+coupling-dependent: the Form-2 $O$ block only survives when the coupling
+imposes nonnegativity or re-solves the labelling.
 
 ---
 
-## NNLS_BCD_CPD
+## See also
 
-Same **$O$** skeleton as PINV. **$T$** uses column-wise
-`scipy.optimize.nnls` on $`(O_{\mathrm{stack}}, C_{\mathrm{stack}})`$:
-
-```math
-\min_{T\ge 0}
-\| C_{\mathrm{stack}} - O_{\mathrm{stack}} T \|_F
-\quad\text{(per column)},
-```
-
-then project to column-stochastic. Nonnegativity is enforced **inside**
-the LS step (stricter than “pinv then clip”).
-
-Periodic alignment via `align_channels_by_C` controlled by `align_freq`.
-
-```python
-from hmm_lib.solvers import NNLS_BCD_CPD
-NNLS_BCD_CPD(K=4, max_iter=500, lambda_T=0.0).fit(jpts)
-```
-
----
-
-## Mirror_BCD_CPD
-
-Hard shared-$T$ BCD, but **$O$** and **$T$** mix a least-squares
-proposal with **mirror descent** (exponentiated gradient) on the
-simplex. Useful when pure LS+clip is unstable: updates stay on
-probability columns by construction.
-
-### Mirror descent on columns
-
-For a loss $\mathcal{L}(X)$ with Euclidean gradient $`G=\nabla_X\mathcal{L}`$,
-a mirror step with stepsize $\eta$ is
-
-```math
-X_{:k}
-\leftarrow
-\psi\Bigl(
-X_{:k}\odot\exp\bigl(-\eta\, G_{:k}\bigr)
-\Bigr)
-```
-
-(implemented in `hmm_lib.utils.math.mirror_descent`). Gradients come from
-
-```math
-\|P_{(2)} - O\,(A\odot C)^\top\|_F^2
-\quad\text{and}\quad
-\|C_{\mathrm{stack}} - O_{\mathrm{stack}} T\|_F^2.
-```
-
-### LS / MD blend
-
-```math
-X
-\leftarrow
-\texttt{ls\_weight}\cdot X_{\mathrm{LS}}
-+
-(1-\texttt{ls\_weight})\cdot X_{\mathrm{MD}},
-```
-
-default `ls_weight=0.6`. Stepsizes: `md_step_O`, `md_step_T`; inner MD
-loops: `md_inner`.
-
-```python
-from hmm_lib.solvers import Mirror_BCD_CPD
-Mirror_BCD_CPD(K=4, ls_weight=0.6, max_iter=500).fit(jpts)
-```
-
----
-
-## PINV vs NNLS vs Mirror
-
-| | PINV | NNLS | Mirror |
-|--|------|------|--------|
-| $O$ update | mode-2 ALS | mode-2 ALS | ALS/LS + mirror mix |
-| $T$ update | stacked pinv | stacked NNLS | pinv/LS + mirror mix |
-| Nonnegativity in $T$ LS | after clip / $\psi$ | in NNLS | via MD + $\psi$ |
-| Speed | fastest $T$ | moderate | slower (inner MD) |
-
-All three enforce a **hard** shared $T$ each outer iteration. They are
-Form-2 BCD, not CP-ALS — unlike [CoupledCPD](coupled.md), which maintains
-free $A,B,C$ factors.
+- [Combo taxonomy](combo_taxonomy.md)
+- [Structured (2b)](structured.md)
+- [Fit blocks](fit_blocks.md), [coupling blocks](coupling_blocks.md)

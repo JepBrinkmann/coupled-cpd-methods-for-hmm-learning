@@ -73,9 +73,25 @@ plus anchors used by the rest of these docs. Cite as
     [TU Delft resolver](https://resolver.tudelft.nl/uuid:1637d43a-389e-41c4-ac09-779f8d57ca33).
     Local copy:
     [`docs/A Novel Hidden Markov Model Learning Method Using Coupled Canonical Polyadic Decomposition.pdf`](A%20Novel%20Hidden%20Markov%20Model%20Learning%20Method%20Using%20Coupled%20Canonical%20Polyadic%20Decomposition.pdf).
-    *Erratum:* the PDF defines column-stochastic $T$ but occasionally
-    writes $\pi^\top T=\pi^\top$; the correct stationary equation for that
-    $T$ is $\pi=T\pi$ (see [HMM](theory/hmm.md#parameters)).
+    *Errata / deviations.* Three places where the PDF and this library
+    disagree:
+
+    - **Stationary equation.** The PDF defines column-stochastic $T$ but
+      occasionally writes $\pi^\top T=\pi^\top$; the correct stationary
+      equation for that $T$ is $\pi=T\pi$ (see [HMM](theory/hmm.md)).
+    - **Unweighted Form 2.** The PDF writes Form 2 as the unweighted
+      $[\![A,B,C]\!]$. With $A$ storing the backward conditionals
+      $P(Y_{t-1}\mid X_t)$, that tensor does not sum to $1$; the weighted
+      form $[\![\lambda;A,B,C]\!]$ with $\lambda=T\pi$ — equivalently
+      $\lambda=\pi$ under stationarity — is required. This library always
+      reconstructs the weighted version (see [CPD](theory/cpd.md)).
+    - **Soft-coupling blend.** The PDF applies structure as an
+      **additive** pull with $\alpha=0.05$; this library uses a **convex
+      blend** $\alpha\cdot\mathrm{ALS}+(1-\alpha)\cdot\mathrm{structure}$
+      with $\alpha=0.95$ (`DEFAULT_COUPLED_ALPHA`). The two are nearly
+      equivalent in effect once the column-stochastic projection $\psi$
+      renormalises the result, since $\psi$ absorbs the overall scale
+      difference; the reported knob values are inverses of each other.
 
 13. <a id="ref-cheema2017"></a>
     S. A. Cheema, E. R. Balda, Y. Cheng, M. Haardt, A. Weiss, and
@@ -106,3 +122,30 @@ plus anchors used by the rest of these docs. Cite as
     projections onto the $`\ell_1`$-ball for learning in high dimensions,”
     in *ICML*, 2008. (Exact Euclidean simplex projection used in
     `proj_simplex`.)
+
+18. <a id="ref-vogelstein2015"></a>
+    J. T. Vogelstein, J. M. Conroy, V. Lyzinski, L. J. Podrazik,
+    S. G. Kratzer, E. T. Harley, D. E. Fishkind, R. J. Vogelstein, and
+    C. E. Priebe, “Fast approximate quadratic programming for graph
+    matching,” *PLOS ONE*, vol. 10, no. 4, e0121002, 2015. (The FAQ
+    algorithm behind `scipy.optimize.quadratic_assignment(method="faq")`,
+    used by the `qap` transition-matching backend; see
+    [permutation matching](permutation_matching.md).)
+
+19. <a id="ref-umeyama1988"></a>
+    S. Umeyama, “An eigendecomposition approach to weighted graph
+    matching problems,” *IEEE Transactions on Pattern Analysis and
+    Machine Intelligence*, vol. 10, no. 5, pp. 695–703, 1988. (Spectral
+    eigenvector matching behind the `spectral` backend.)
+
+20. <a id="ref-levin2009"></a>
+    D. A. Levin, Y. Peres, and E. L. Wilmer, *Markov Chains and Mixing
+    Times*. American Mathematical Society, 2009. (Spectral gap / mixing
+    time and effective sample size used in
+    `hmm_lib/utils/metrics/bounds.py`.)
+
+21. <a id="ref-paulin2015"></a>
+    D. Paulin, “Concentration inequalities for Markov chains by Marton
+    couplings and spectral methods,” *Electronic Journal of
+    Probability*, vol. 20, no. 79, pp. 1–32, 2015. (High-probability
+    concentration bound used by `jpt_error_bound_highprob`.)

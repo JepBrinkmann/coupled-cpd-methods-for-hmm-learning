@@ -62,8 +62,17 @@ simplex projection).
 **Contract.** Every fit block **writes** $A,O,C$ on `SolverState`. The
 coupling block then reads those matrices to update $T$.
 
-Display short for fit **4** is **`struct`** (registry key remains
-`hybrid`) so it is not confused with fit **5** `joint`.
+**Taxonomy v2.** Competitive fits are **1** `als`, **2** `struct`
+(registry `hybrid`), **3** `extrap`. Fit **1** is frozen. `delayed`,
+`bcd`, `joint`, `moment_em`, `cyclic`, and `form2_mm` are
+**experimental** (math below kept; not on the promising panel).
+
+**Numbering on this page is v2 only:** **1** = `cpd_als`, **2** =
+`hybrid`, **3** = `cpd_als_extrap`. Experimental fits are referred to by
+registry key (`bcd`, `joint`, …) and never by a number — under v1 some of
+them *were* numbered (old fit 2/3/5/7), so an archived key like `3c` from
+that era means `bcd`+pinv, not `extrap`+pinv. Remap tables:
+[combo taxonomy](combo_taxonomy.md#v1--v2-remap-aliases-still-accepted).
 
 ---
 
@@ -121,14 +130,20 @@ matches [CoupledCPD](coupled.md).
 
 **Writes.** Free $A,O,C$ (persisted across outer iterations).
 
-**Used by.** Legacy Coupled (**1+a**), ALS+NNLS (**1+b**). Empirically
-the strongest fit family on mild and hard sweeps.
+**Structural circularity.** The $(1-\alpha)$ term pulls $C$ toward $OT$
+with the *current* shared $T$, so the stacked residual
+$\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_F$ that couplings **b**–**f**
+minimise is already partly satisfied by construction. At $\alpha=0.95$
+the circular part is small (5 % of $C$); it is not a tautology as
+$C\leftarrow OT$ would be (see [`bcd`](#bcd-short-bcd--experimental)).
+
+**Used by.** Legacy Coupled (**1a**), ALS+NNLS (**1b**).
 
 **Code.** `hmm_lib/solvers/coupled/fit/cpd_als.py`
 
 ---
 
-## 2 — `cpd_als_delay` (short: `delayed`)
+## `cpd_als_delay` (short: `delayed`) — **experimental**
 
 **Idea.** Same three unfoldings as **1**, but **decouple** the ALS
 pass from the Form-2 projection: first a pure CP-ALS cycle on
@@ -163,18 +178,24 @@ full free-factor residual first, then projects once. Hypothesis: cleaner
 $O$ before the coupling block reads $(O,C)$.
 
 **Writes.** Same as **1** (persisted free factors after the delayed
-projection).
+projection). No dead-column revival here.
+
+**Mild (measured).** Very coupling-sensitive: $0.014$ with `perm_joint`,
+$0.14$ with `stacked_nnls`, $0.86$ with `soft_probe`. The delayed blend
+does not survive a weak coupler.
 
 **Code.** `hmm_lib/solvers/coupled/fit/cpd_als_delay.py`
 
 ---
 
-## 3 — `bcd` (short: `bcd`)
+## `bcd` (short: `bcd`) — **experimental**
 
 **Idea.** True **Form-2 block coordinate descent** on emissions: do
 **not** treat $A,C$ as free CP factors during the $O$ update. Fix
-$(T,\pi)$, set structural $A,C$ from Form 2, solve mode-2 LS for $O$,
-then **replace** state $A,C$ with targets suitable for coupling.
+$(T,\pi)$, set structural $A,C$ from Form 2 *inside* the $O$ solve, then
+**write** state $A,C$ as targets suitable for coupling. All three of
+$A,O,C$ are persisted on `SolverState` — the Form-2 plugs are internal
+to the mode-2 step, not the stored values.
 
 **$O$ block** (optionally `o_passes` sweeps)
 
@@ -215,9 +236,13 @@ C
 \end{aligned}
 ```
 
-The mode-3 LS for $C$ is a **data-driven** target $C_{\mathrm{hat}}$ —
-**not** $OT$. Using $C\leftarrow OT$ would make any stacked solve
-$\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_{F}$ tautological.
+The mode-3 LS for $C$ is `mode3_C_target(P_(3), O, T, π)`, a
+**data-driven** target — **not** $OT$. Using $C\leftarrow OT$ would make
+any stacked solve $\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_{F}$
+tautological: the coupling would recover exactly the $T$ it was handed.
+The same concern in weaker form applies to fits **1**–**3**, whose
+$(1-\alpha)$ blend makes $C$ *partly* circular; at $\alpha=0.95$ that is
+a 5 % contamination rather than an identity.
 
 **What it optimizes.** Approximate
 
@@ -233,21 +258,29 @@ $\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_{F}$ tautological.
 
 with $T$ held fixed inside the fit step (coupling updates $T$ next).
 
-**Writes.** $O$ optimized; $A=\mathrm{Form2}$; $C=$ mode-3 LS target.
+**Writes.** All of $A,O,C$ persisted: $O$ optimized (with dead-column
+revival), $A=\psi(\mathrm{Form2})$, $C=\psi(\texttt{mode3\_C\_target})$.
 
-**Used by.** PINV (**3+c**), NNLS_BCD (**3+b**), Mirror (**3+d**).
+**Used by.** Legacy `PINV_BCD_CPD` = `bcd+stacked_pinv`, `NNLS_BCD_CPD`
+= `bcd+stacked_nnls`, `Mirror_BCD_CPD` = `bcd+stacked_mirror`. These have
+**no** competitive combo ID; see [hard_bcd](hard_bcd.md).
+
+**Mild (measured).** Best cells are `bcd+perm_joint` $\approx 0.12$ and
+`bcd+stacked_nnls` $\approx 0.15$; `bcd+stacked_pinv` $\approx 0.99$ and
+the soft / consensus / form2 couplings collapse to $\gtrsim 1.4$.
 
 **Code.** `hmm_lib/solvers/coupled/fit/bcd.py`
 
 ---
 
-## 4 — `hybrid` (short: **`struct`**)
+## 2 — `hybrid` (short: **`struct`**) — competitive
 
 **Idea.** Structured / hybrid $O$ block: build $A,C$ with the same
 $\alpha$-blended ALS as Coupled, **then** update $O$ on mode 2 using
-those $A,C$. Persist the ALS $A,C$ (unlike legacy Structured which
-treated them as ephemeral — the composable driver keeps them for
-coupling). Registry key `hybrid`; legends use **`struct`**.
+those $A,C$. All of $A,O,C$ are **persisted** on `SolverState` (the old
+"ephemeral $A,C$" description of legacy `Structured_BCD` no longer
+applies — the composable driver keeps them for the coupling block).
+Registry key `hybrid`; legends use **`struct`**.
 
 **Per channel**
 
@@ -281,38 +314,29 @@ C
 \\[0.5em]
 O
 &\leftarrow
-\begin{cases}
-\psi\bigl(\mathrm{ALS}_{2}(\widehat{P}_{(2)};\, A, C)\bigr),
-& \texttt{use\_nnls\_O}=\mathrm{false},
-\\[0.3em]
-\text{column NNLS on }
-\widehat{P}_{(2)}\approx O\,(A\odot C)^{\top},
-& \texttt{use\_nnls\_O}=\mathrm{true}.
-\end{cases}
+\psi\bigl(\mathrm{ALS}_{2}(\widehat{P}_{(2)};\, A, C)\bigr).
 \end{aligned}
 ```
 
-The NNLS-$O$ variant cycles columns $j=1,\ldots,K$, solving a
-nonnegative LS residual against the Khatri–Rao column
-$(A\odot C)_{:j}$ and projecting onto the simplex.
+**Contrast with fit 1 and the experimental `bcd`**
 
-**Contrast with 1 and 3**
-
-| | **1** als | **3** bcd | **4** struct |
-|--|-----------|-----------|--------------|
-| $A,C$ during $O$ update | free, just updated | Form-2 only | $\alpha$-ALS then used for $O$ |
-| Modes used | 1,2,3 | 2 (then 3 for $C$ target) | 1,3, then 2 |
+| | **1** als | `bcd` *(exp)* | **2** struct |
+|--|-----------|---------------|--------------|
+| $A,C$ during $O$ update | free, just updated | Form-2 plugs only | $\alpha$-ALS then used for $O$ |
+| Modes used | 1,2,3 | 2 (then 3 for the $C$ target) | 1,3, then 2 |
 | Multilinear free CP? | yes | no | soft / hybrid |
 
-**Writes.** Soft $A,C$ and updated $O$ (all persisted).
+**Writes.** Soft $A,C$ and updated $O$ — all persisted; $O$ additionally
+goes through dead-column revival (`min_col_sum`).
 
-**Used by.** Structured_BCD (**4+b**).
+**Used by.** `Structured_BCD_CPD` = **2b**; **2c** (struct/pinv) is the
+stronger stacked pairing on mild.
 
 **Code.** `hmm_lib/solvers/coupled/fit/hybrid.py`
 
 ---
 
-## 5 — `joint` (short: `joint`)
+## `joint` (short: `joint`) — **experimental**
 
 **Idea.** Keep CP uniqueness from the data ALS term, but pull $A$ and $C$
 toward Form-2 / $OT$ **inside the normal equations** (proximal / ridge
@@ -370,11 +394,16 @@ Defaults $\alpha=0.95$, $\lambda_A=1$ give $\lambda\approx 0.053$ (light
 structural pull, comparable in strength to the soft convex blend but
 honest in the normal equations).
 
-**Writes.** Proximal-structured $A,O,C$.
+**Writes.** Proximal-structured $A,O,C$ (no dead-column revival).
 
-**Empirical note.** The previous dualised version was weak on the mild
-panel ($C_{\mathrm{total}}\gtrsim 1.7$). This proximal rewrite is the
-intended fix; re-screen before promoting to overnight.
+**Empirical note — the rewrite did not fix it.** The dualised ADMM-lite
+version was weak on mild ($C_{\mathrm{total}}\gtrsim 1.7$); the proximal
+rewrite has now been screened and lands at
+$C_{\mathrm{total}}\approx 0.96$–$1.7$ across **every** coupling (best
+`joint+stacked_mirror` $\approx 0.96$, worst `joint+combined_form2`
+$\approx 1.71$). That is two orders of magnitude off fits **1**–**3**, so
+`joint` stays experimental. A $\lambda$-schedule (`prox_schedule` below)
+is the next thing to try, not another coupling.
 
 **Code.** `hmm_lib/solvers/coupled/fit/joint.py`
 
@@ -382,15 +411,32 @@ intended fix; re-screen before promoting to overnight.
 
 ## Parameters (fit)
 
-| Parameter | Blocks | Role |
-|-----------|--------|------|
-| $\alpha$ (`alpha`) | **1**, **2**, **4**, **5** | ALS vs structure blend weight (default $0.95$) |
-| `o_passes` | **3**, `cyclic` | Repeated mode-2 / cyclic sweeps |
-| `use_nnls_O` | **4** | Column NNLS instead of ALS for $O$ |
-| $\lambda_A$ (`lambda_A`) | **5** | Proximal strength multiplier toward Form-2 / $OT$ |
-| `momentum_beta` | `extrap` | Extrapolation $\gamma$ (clamped to $[0,0.25]$) |
-| `md_step_O`, `md_inner` | `form2_mm` | PG step size / inner iters |
-| `simplex_proj`, `min_col_sum` | all | Column projection / dead-column revival |
+| Parameter | Blocks that read it | Role |
+|-----------|---------------------|------|
+| $\alpha$ (`alpha`) | **1**, **2**, **3**, `delayed`, `cyclic`, `joint` | ALS vs structure blend weight (default $0.95$); `joint` uses it only to form $\lambda=\frac{1-\alpha}{\alpha}\lambda_A$ |
+| `o_passes` | `bcd` (mode-2 sweeps), `cyclic` ($K$-cycles) | Repeated inner sweeps |
+| $\lambda_A$ (`lambda_A`) | `joint` | Proximal strength multiplier toward Form-2 / $OT$ (default $1.0$) |
+| `momentum_beta` | **3** | Extrapolation $\gamma$ (clamped to $[0,0.25]$) |
+| `md_step_O` | `form2_mm` | Normalized PG step $\eta$ (SolverParams default $0.3$; falls back to $0.1$ only if $\le 0$) |
+| `md_inner` | `form2_mm` (PG steps), `moment_em` (EM sweeps) | Inner iterations |
+| `simplex_proj` | all | `"abs"` column-stochastic vs `"exact"` simplex projection |
+| `min_col_sum` | **2**, `bcd`, `cyclic`, `form2_mm`, `moment_em` | Dead-column revival — **not** applied by **1**, **3**, `delayed`, `joint` |
+
+### Shared hyperparameters across axes
+
+The two axes are independent in *structure* but **share one flat
+`SolverParams`**, so a few names are overloaded:
+
+| Name | Fit meaning | Coupling meaning |
+|------|-------------|------------------|
+| `momentum_beta` | fit **3**: extrapolation $\gamma$ | **b**: Nesterov step on $T$; `em_bridge`: mix toward $T_{\mathrm{prev}}$ |
+| `lambda_A` | `joint`: proximal weight | **f**: Form-2 $A$ residual weight; `struct_T`: $\lambda_{\mathrm{stat}}$ |
+| `md_inner` | `form2_mm`, `moment_em`: inner steps | **d**, **e**, **f**, **h**, `struct_T`: inner steps |
+| `md_step_T` / `md_step_O` | `form2_mm` reads `md_step_O` | **d**, **e**, **f**, `struct_T` read `md_step_T` |
+
+You cannot tune, say, `momentum_beta` for **3** without also changing
+**b** in the combo **3b**. Sweep scripts that vary a shared knob are
+varying it on both axes at once.
 
 ---
 
@@ -400,38 +446,44 @@ Design target: keep CP uniqueness (Kruskal-type free factors **or** an
 identifiable Form-2 map) while tying updates more tightly to
 $(O,T,\pi)$. Ranked by expected upside for accuracy / robustness:
 
-| Rank | Sketch name | Idea | Why it might beat **1** / **4** |
+| Rank | Sketch name | Idea | Why it might beat **1** / **2** |
 |:----:|-------------|------|--------------------------------|
 | **1** | `form2_gn` | Projected Gauss–Newton / LM on $\sum_n\|\widehat{P}^{(n)}-[\![\pi;\mathrm{Form2}(O^{(n)},T),O^{(n)},O^{(n)}T]\!]\|_F^2$ in $(O^{(n)},T)$ jointly | One honest Form-2 objective; full HMM structure; successor to failed `form2_mm` (which froze $T$ and used plain PG) |
-| **2** | `prox_schedule` | Fit **5** proximal ALS with $\alpha\!\to\!1$ early (uniqueness) then anneal structural $\lambda$ up | Same proximal math already in **5**, but schedule exploits uniqueness then structure |
-| **3** | `two_phase` | Pure ALS until CP residual stalls, then hard switch to Form-2 GN or **3** | Uniqueness first, structure second — harder schedule than delayed blend (**2**) |
+| **2** | `prox_schedule` | `joint` proximal ALS with $\alpha\!\to\!1$ early (uniqueness) then anneal structural $\lambda$ up | Same proximal math already in `joint`, but the schedule exploits uniqueness first, structure second |
+| **3** | `two_phase` | Pure ALS until CP residual stalls, then hard switch to Form-2 GN or `bcd` | Uniqueness first, structure second — harder schedule than the soft delayed blend (`delayed`) |
 | **4** | `em_regularized_als` | Fit **1** plus a small penalty matching $(O,T)$ to Baum–Welch soft counts every $k$ iters | More HMM structure / noise robustness; still CPD-primary |
 | **5** | `tied_struct` | $A^{(n)}=O^{(n)}G$, $C^{(n)}=O^{(n)}H$ with $H=T$, optimize $(O^{(n)},T)$ only | Identifiability from Form-2 constraints rather than free CP |
 
-### Salvage notes on unused / weak fits
+### Salvage notes on weak / experimental fits
 
 | Fit | Salvage? | Verdict |
 |-----|----------|---------|
-| `extrap` | Only as tiny $\gamma$ on top of **1** with line search | Unlikely to beat **1**; acceleration, not structure |
 | `cyclic` | No | Same CP objective, worse numerics — leave dead |
 | `form2_mm` | **Yes, as `form2_gn`** | Fixed-$T$ PG is the failure mode; joint GN on $(O,T)$ is the interesting version |
-| **5** joint (old dual) | **Fixed** via proximal ALS | Re-screen; if still weak, try $\lambda$-annealing (`prox_schedule`) |
-| **2** delayed | Minor | Hard two-phase schedule may beat soft delayed blend |
+| `joint` | Unclear | Proximal rewrite screened at $0.96$–$1.7$ on mild — the dualisation was not the only problem; try $\lambda$-annealing (`prox_schedule`) |
+| `delayed` | Minor | Hard two-phase schedule may beat the soft delayed blend |
+| `bcd` | Only with hard couplings | Usable with `perm_joint` / `stacked_nnls`; collapses under soft/pinv/form2 |
+| `moment_em` | As a refinement stage | Pseudo-likelihood EM from a cold start is worse than ALS everywhere |
+
+Fit **3** `extrap` is competitive but is acceleration, not structure: on
+mild it matches or slightly beats **1** with most couplings and adds a
+heavier tail with $\rho$-damped soft coupling.
 
 ### Recommended next fit to build
 
-1. **`form2_gn`** — highest chance to beat **1**/**4** on hard regimes.  
-2. Re-screen fixed **5** (`joint` proximal) before inventing more soft variants.  
-3. **`prox_schedule`** if **5** is close but sticky.
+1. **`form2_gn`** — highest chance to beat **1**/**2** on hard regimes.  
+2. **`prox_schedule`** — the only cheap idea left for `joint`.  
+3. Do **not** add more soft $\alpha$-blend variants; **1**, **2**, **3**,
+   and `delayed` already span that design space.
 
 ---
 
-## Fit **6** — `cpd_als_extrap` (short: `extrap`) — **promising**
+## 3 — `cpd_als_extrap` (short: `extrap`) — competitive
 
 **Idea.** Mild Bro-style **extrapolated** CP-ALS: cache the previous
 *projected ALS proposals* (not the blended state) and take a small
 Nesterov-like step before the $\alpha$ Form-2 blend. Taxonomy IDs
-**6a–6g**; axis panel uses **6a** / **6b**.
+**3a–3h**.
 
 **Per factor** $X\in\{A,O,C\}$ (structure only on $A,C$ as in fit **1**)
 
@@ -460,33 +512,103 @@ X_{\mathrm{ex}}
 \end{aligned}
 ```
 
-with $\gamma=\texttt{momentum\_beta}$ (smoke/sweeps: $0.1$; clamped to
-$[0,0.25]$). Mild: ≈ fit **1** (sometimes a better median, heavier tail).
-Fast enough for full axes; included because it may win off-mild.
+with $\gamma=\texttt{momentum\_beta}$, clamped to $[0,0.25]$. Values in
+$[0.05,0.2]$ work; $\gamma\approx 0.4$ overshoots and collapses accuracy
+(the clamp is what stops it).
+
+**$\gamma$ default depends on how you construct the solver.**
+
+| Construction | $\gamma$ |
+|--------------|----------|
+| `make_named_solver("3c", …)` (any `3*` ID, `6*` alias, or a name resolving to `cpd_als_extrap`) | $0.1$ |
+| `make_solver("cpd_als_extrap", …)` | $0.0$ — extrapolation **off** |
+| either, with an explicit `momentum_beta=…` | your value |
+
+`make_named_solver` only fills the default via `setdefault`, so an
+explicit argument always wins. A bare `make_solver` run of fit **3** is
+therefore plain ALS-with-blend unless you pass $\gamma$ yourself.
+
+**Cache relabelling.** The block caches
+$A_{\mathrm{ALS}}^{\mathrm{prev}}, O_{\mathrm{ALS}}^{\mathrm{prev}},
+C_{\mathrm{ALS}}^{\mathrm{prev}}$ per channel, which are only meaningful
+in a fixed state labelling. When a coupling block permutes a channel it
+records the map in `state.channel_Pi`; at the top of the next fit step
+the caches are permuted the same way ($F\leftarrow F\Pi^{\mathsf T}$) and
+`channel_Pi` is cleared. Without this the extrapolation difference
+$X_{\mathrm{ALS}}-X_{\mathrm{ALS}}^{\mathrm{prev}}$ would mix two
+labellings after every relabelling — this is the one fit block that has
+to cooperate with the coupling axis.
+
+**Mild (measured).** $\approx 0.0176$ with **b**/**c**/**d**/**e**,
+$0.0172$ with **g**, $0.0144$ with **h** — the best fit family on the
+mild panel. Soft coupling (**3a**) is the outlier at $\approx 0.10$.
 
 **Code.** `hmm_lib/solvers/coupled/fit/cpd_als_extrap.py`
 
 ---
 
-## Experimental fits (not in 1–6) — unused
+## `moment_em` (short: `moment_em`) — **experimental**
 
-Registry also exposes two exploratory fit blocks used only in the
-mild combo panel. They are **not** in the promising overnight panel.
+**Idea.** EM on empirical JPTs under Form-2 structure. Overlapping
+windows share observations, so the JPT is **not** a genuine multinomial
+likelihood over independent triples — this is a **pseudo-likelihood**,
+and the usual EM monotonicity guarantee does not carry over.
+
+**E-step.** With current $(O,T,\pi)$ build $A=\mathrm{Form2}(O,T,\pi)$
+and $C=OT$ *internally*, form $Z_{abc}=\sum_k \pi_k A_{ak}O_{bk}C_{ck}$
+and weights $W=P/\max(Z,\varepsilon)$.
+
+**M-step.** Middle-slice soft counts
+$\mathrm{soft}_{bk}=\sum_{a,c}W_{abc}\,\pi_k A_{ak}O_{bk}C_{ck}$ give
+$O\leftarrow\psi(\mathrm{soft})$ with dead-column revival, repeated
+`md_inner` times.
+
+**Coupling targets written to state**
+
+```math
+A\leftarrow\psi(\mathrm{Form2}(O,T,\pi)),
+\qquad
+C\leftarrow\psi\bigl(\texttt{mode3\_C\_target}(P_{(3)},O,T,\pi)\bigr).
+```
+
+$C$ is the **data-driven** mode-3 target, **not** $OT$ — the internal
+$C=OT$ above is used only inside the E-step. Writing $C=OT$ to state
+would make the stacked couplings tautological (same argument as
+[`bcd`](#bcd-short-bcd--experimental)).
+
+This is **local-triple** EM (CPD mixture with HMM structure) — **not**
+full-path Baum–Welch. Uses only `ctx.jpts` (no sequences).
+
+**Mild (measured).** $0.52$ (with `em_bridge`) up to $2.9$; best cell is
+far worse than any of **1**–**3**, and most couplings cost $20$–$50$ s
+per trial. Cold-start pseudo-likelihood EM is not competitive here.
+
+**Code.** `hmm_lib/solvers/coupled/fit/moment_em.py`
+
+---
+
+## Other experimental fits (`cyclic`, `form2_mm`)
+
+Registry also exposes two exploratory fit blocks that appear only on the
+mild combo heatmap. They are **not** in the promising overnight panel.
+They are also the two fits that need `--include-experimental` on
+`tests/smoke_coupled_combos.py`.
 
 **Why unused.** On the mild screen, pairings give
-$C_{\mathrm{total}}\gtrsim 1.5$, and `form2_mm` is $3$–$10\times$
-slower per trial. Kept for ablation / debugging only.
+$C_{\mathrm{total}}\gtrsim 1.5$ for `cyclic` and $\gtrsim 0.58$ for
+`form2_mm`, and `form2_mm` is $5$–$10\times$ slower per trial.
+Kept for ablation / debugging only.
 
-| Key | Short | Mild $C_{\mathrm{total}}$ (typical) | Wall vs **1** |
-|-----|-------|--------------------------------------|---------------|
-| `cpd_cyclic` | `cyclic` | $\sim 1.5$–$2.8$ | often tiny time (stalls / weak move) |
-| `form2_mm` | `form2_mm` | $\sim 1.4$–$1.6$ | $\sim 20$–$28\,\mathrm{s}$ vs $\sim 3\,\mathrm{s}$ |
+| Key | Short | Mild $C_{\mathrm{total}}$ (measured range) | Wall vs **1** |
+|-----|-------|--------------------------------------------|---------------|
+| `cpd_cyclic` | `cyclic` | $1.58$–$3.27$ | $0.04$–$54\,\mathrm{s}$ (stalls with cheap couplings) |
+| `form2_mm` | `form2_mm` | $0.58$–$1.60$ | $\sim 18$–$69\,\mathrm{s}$ vs $\sim 2.5$–$4\,\mathrm{s}$ |
 
 See [promising sweep plan](promising_sweep_plan.md).
 
 ---
 
-### `cpd_cyclic` (short: `cyclic`) — **unused**
+### `cpd_cyclic` (short: `cyclic`) — **experimental**
 
 **Idea.** **Column-cyclic** (rank-1 residual) CP-ALS: for each component
 $k$, form the residual tensor that still needs that component, solve
@@ -550,17 +672,20 @@ A\leftarrow\psi(\alpha A+(1-\alpha)\mathrm{Form2}),
 C\leftarrow\psi(\alpha C+(1-\alpha)OT).
 ```
 
-**Why it failed.** Mild $C_{\mathrm{total}}$ stays $\gtrsim 1.5$. Early
+**Why it failed.** Mild $C_{\mathrm{total}}$ stays $\gtrsim 1.58$. Early
 single-pass versions also falsely “converged” in $\ll 1\,\mathrm{s}$
-(almost no factor movement); multi-sweep fixes the clock but not the
-error. Coordinate-cyclic ALS is a valid CPD variant, but here it does
-not compete with full-matrix ALS (**1**).
+(almost no factor movement); multi-sweep fixes the clock for the
+expensive couplings but not the error — cheap couplings still finish in
+$\sim 0.05\,\mathrm{s}$ at $C_{\mathrm{total}}\approx 1.6$, which is the
+same stall. Coordinate-cyclic ALS is a valid CPD variant, but here it
+does not compete with full-matrix ALS (**1**). $O$ goes through
+dead-column revival; $A,C$ do not.
 
 **Code.** `hmm_lib/solvers/coupled/fit/cpd_cyclic.py`
 
 ---
 
-### `form2_mm` (short: `form2_mm`) — **unused**
+### `form2_mm` (short: `form2_mm`) — **experimental**
 
 **Idea.** Optimize emissions **directly** under Form-2 reconstruction
 of the full JPT (moment matching / projected gradient), not free-factor
@@ -594,23 +719,30 @@ O - \eta\,\frac{g}{\|g\|_{F}}
 \end{aligned}
 ```
 
-with $\eta=\texttt{md\_step\_O}$ (default $0.1$) and
-`md_inner` gradient steps. After $O$ updates, write coupling targets
-exactly as in fit **3**:
+with $\eta=\texttt{md\_step\_O}$ and `md_inner` gradient steps. The
+`SolverParams` default is $\eta=0.3$; the block falls back to $0.1$ only
+when `md_step_O` $\le 0$. The mild smoke passes `md_step_O=0.1`
+explicitly, so published mild numbers are the $0.1$ setting, not the
+library default. $O$ also goes through dead-column revival each inner
+step.
+
+After $O$ updates, write the same coupling targets as `bcd`:
 
 ```math
 A\leftarrow\psi(\mathrm{Form2}(O,T,\pi)),
 \qquad
-C\leftarrow\psi(\mathrm{ALS}_{3}(P_{(3)};A,O)).
+C\leftarrow\psi\bigl(\texttt{mode3\_C\_target}(P_{(3)},O,T,\pi)\bigr).
 ```
 
 The gradient $\nabla_O L$ chains through $A=\mathrm{Form2}$, $B=O$, and
 $C=OT$ (see `grad_O_moment_loss` in code).
 
-**Why it failed.** Mild error $\sim 1.5$ with **every** coupling, and
-wall time $\sim 20$–$28\,\mathrm{s}$/trial (vs $\sim 2.5$–$4\,\mathrm{s}$
+**Why it failed.** Mild error $0.58$–$1.60$ depending on coupling, and
+wall time $\sim 18$–$69\,\mathrm{s}$/trial (vs $\sim 2.5$–$4\,\mathrm{s}$
 for **1**). Principled Form-2 moment matching, but too slow and too
-inaccurate versus ALS / struct fits under the same coupling blocks.
+inaccurate versus ALS / struct fits under the same coupling blocks. The
+diagnosis is the frozen $T$ inside the PG, which is why the salvage
+route is `form2_gn` (joint $(O,T)$) rather than tuning $\eta$.
 
 **Code.** `hmm_lib/solvers/coupled/fit/form2_mm.py`
 
