@@ -27,7 +27,7 @@ class FitResult:
     O   : list of N (D, K) estimated emission matrices
     pi  : (K,)   estimated initial distribution
     loss_history : optional JPT reconstruction loss per iteration (legacy)
-    jpt_recon_history : per-iteration fitted JPTs (``[[λ;A,B,C]]`` for ALS; OTπ for BCD)
+    jpt_recon_history : per-iteration fitted JPTs via ``reconstruct_jpt_from_OTpi``
     jpt_recon_history_cpd : legacy alias; identical to ``jpt_recon_history``
     T_delta_history : ||T - T_prev||_F per outer iteration (HMM parameter convergence)
     O_delta_history : sum_n ||O[n] - O_prev[n]||_F per iteration (stored, not plotted)
@@ -79,6 +79,9 @@ def hmm_error(
         C(T, T_hat)         = ||T - T_hat||_F / ||T||_F
         C(O, O_hat)         = (1/N) sum_n ||O_n - O_hat_n||_F / ||O_n||_F
         C(T, T_hat, O, O_hat) = C(T, T_hat) + C(O, O_hat)
+
+    Does **not** align state labels.  Call ``align_fit_result`` first when
+    comparing to a ground-truth HMM.
 
     Parameters
     ----------
@@ -190,27 +193,19 @@ def jpt_error_bound_expected(
     T: np.ndarray,
 ) -> float:
     """
-    Expected Frobenius error bound on JPT estimation (Levin, Peres & Wilmer):
+    Absolute Frobenius scale for JPT estimation error::
 
-        E[||P^m - P^inf||_F] <= sqrt(2 D^3 / (m * gap(T)))
+        E[||P^m - P^inf||_F]  ≲  sqrt(2 / (m * gap(T)))
 
-    This is an *upper bound* — the true error is typically ~1 order
-    of magnitude lower due to looseness of the union bound.
-
-    Parameters
-    ----------
-    m : sequence length
-    D : alphabet size
-    T : (K, K) transition matrix
-
-    Returns
-    -------
-    bound : float
+    (no spurious ``D^3`` from worst-case per-cell union bounds).  Relative
+    error scales as ``D^{3/2}`` times larger because ``||P||_F ∼ D^{-3/2}``;
+    see ``factor_jpt_noise`` and ``docs/theory/jpt.md``.  This is an
+    *upper* scale, typically loose by ~1 order of magnitude.
     """
     gap = spectral_gap(T)
     if gap < 1e-15:
         return np.inf
-    return float(np.sqrt(2.0 * D**3 / (m * gap)))
+    return float(np.sqrt(2.0 / (m * gap)))
 
 
 def jpt_error_bound_highprob(
@@ -273,8 +268,8 @@ def required_samples(
         return np.inf
 
     if method == "expected":
-        # target = sqrt(2 D^3 / (m gap))  =>  m = 2 D^3 / (gap * target^2)
-        return 2.0 * D**3 / (gap * target_error**2)
+        # target ≈ sqrt(2 / (m gap))  =>  m = 2 / (gap * target^2)
+        return 2.0 / (gap * target_error**2)
     elif method == "highprob":
         eta = 1.0 - confidence
         log_term = np.log(2.0 * D**3 / eta)

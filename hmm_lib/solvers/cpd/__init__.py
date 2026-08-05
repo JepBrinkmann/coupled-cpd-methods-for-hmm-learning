@@ -13,7 +13,7 @@ from hmm_lib.utils.metrics import FitResult
 
 
 class CoupledCPD:
-    """Fit 1 + coupling a (soft probe). Paper soft method."""
+    """Taxonomy **1a** — als / soft_probe (paper soft method)."""
 
     def __init__(
         self,
@@ -39,7 +39,7 @@ class CoupledCPD:
 
 
 class Coupled_ALS_NNLS_CPD:
-    """Fit 1 + coupling b (stacked NNLS)."""
+    """Taxonomy **1b** — als / stacked_nnls."""
 
     def __init__(
         self,
@@ -70,7 +70,7 @@ class Coupled_ALS_NNLS_CPD:
 
 
 class PINV_BCD_CPD:
-    """Fit 3 + coupling c (stacked pinv)."""
+    """Experimental ``bcd+stacked_pinv`` (not competitive taxonomy **3c**)."""
 
     def __init__(
         self,
@@ -106,7 +106,7 @@ class PINV_BCD_CPD:
 
 
 class NNLS_BCD_CPD:
-    """Fit 3 + coupling b (stacked NNLS)."""
+    """Experimental ``bcd+stacked_nnls``."""
 
     def __init__(
         self,
@@ -142,7 +142,7 @@ class NNLS_BCD_CPD:
 
 
 class Mirror_BCD_CPD:
-    """Fit 3 + coupling d (stacked mirror)."""
+    """Experimental ``bcd+stacked_mirror``."""
 
     def __init__(
         self,
@@ -184,7 +184,7 @@ class Mirror_BCD_CPD:
 
 
 class Structured_BCD_CPD:
-    """Fit 4 + coupling b (stacked NNLS)."""
+    """Taxonomy **2b** — hybrid/struct / stacked_nnls."""
 
     def __init__(
         self,
@@ -201,7 +201,6 @@ class Structured_BCD_CPD:
         min_col_sum: float = 1e-8,
         momentum_beta: float = 0.0,
         alpha: float = DEFAULT_COUPLED_ALPHA,
-        use_nnls_O: bool = False,
         perm_method: str = "brute",
         store_jpt_recon_history: bool = True,
         **_kwargs,
@@ -212,7 +211,7 @@ class Structured_BCD_CPD:
             rng=rng, verbose=verbose, warm_start=warm_start, init=init,
             init_epsilon=init_epsilon, lambda_T=lambda_T,
             min_col_sum=min_col_sum, momentum_beta=momentum_beta,
-            alpha=alpha, use_nnls_O=use_nnls_O, perm_method=perm_method,
+            alpha=alpha, perm_method=perm_method,
             store_jpt_recon_history=store_jpt_recon_history,
         )
 

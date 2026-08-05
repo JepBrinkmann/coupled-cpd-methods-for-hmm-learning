@@ -8,7 +8,7 @@ Revised bound based on parameter sweep results:
     C >= c0 * f_jpt * f_channel * f_cond * f_cp_degen
 
 where:
-    f_jpt      = D^3 / sqrt(m * gap)           [JPT noise, from LPW]
+    f_jpt      = D^{3/2} / sqrt(m * gap)      [relative JPT noise]
     f_channel  = 1 / sqrt(min(N, N*))           [channel gain, saturates]
     f_cond     = 1 / (1 - sigma^2)              [CPD conditioning]
     f_cp_degen = 1 / (1 - eps)^beta             [CP degeneracy at large eps]
@@ -42,17 +42,19 @@ from hmm_lib.utils.metrics.scoring import spectral_gap, FitResult
 
 def factor_jpt_noise(m: int, D: int, gap: float) -> float:
     """
-    JPT estimation noise factor (from LPW Theorem 12.19):
+    Relative-scale JPT estimation noise factor (matches empirical floor)::
 
-        f_jpt = D^3 / sqrt(m * gap)
+        f_jpt = D^{3/2} / sqrt(m * gap)
 
-    Relative Frobenius error on JPT times D^{3/2} (the D^{-3/2} norm
-    of P_true cancels with the D^3 in the numerator of the absolute bound).
-    Confirmed linear in D^3, slope -1/2 in m by parameter sweeps.
+    Absolute Frobenius noise on a probability tensor is O(1/sqrt(m_eff));
+    dividing by ``||P||_F ∼ D^{-3/2}`` yields the ``D^{3/2}`` relative
+    factor used in ``docs/theory/jpt.md``.  The older ``D^3 / sqrt(m·gap)``
+    form mixed an absolute union-bound with a relative interpretation and
+    was vacuous at realistic ``(D, m)``.
     """
     if gap <= 0 or m <= 0:
         return np.inf
-    return D**3 / np.sqrt(m * gap)
+    return (D ** 1.5) / np.sqrt(m * gap)
 
 
 def factor_channel_gain(N: int, K: int, D: int) -> float:
@@ -94,25 +96,21 @@ def factor_emission_conditioning(sigma_overlap: float) -> float:
 
 def factor_cp_degeneracy(epsilon: float, beta: float = 1.5) -> float:
     """
-    CP degeneracy factor at large epsilon (uniform transition regime).
+    CP degeneracy factor for large transition noise ``epsilon``.
 
-    When T approaches a uniform matrix (eps -> 1), columns of the CPD
-    factor matrices A and C become nearly collinear, making the
-    decomposition ill-conditioned even though mixing is fast.
+    Library generative ``T ∝ I + ε|N(0,1)|`` uses **unbounded** ``ε``
+    (sweeps often use ``ε = 2``).  Map to a saturation score
+    ``u = ε/(1+ε) ∈ [0,1)`` so large ``ε`` approaches a uniform-ish
+    regime where Form-2 factors become ill-conditioned::
 
-        f_cp = 1 / (1 - eps)^beta
+        f_cp = 1 / (1 - u)^beta
 
-    Empirically (Image 4, sweep vs eps): error has a U-shape minimum
-    around eps ~ 0.05-0.1. The upturn at large eps starts around eps~0.3
-    and is captured by this factor. beta ~ 1.5 fits the observed slope.
-
-    Parameters
-    ----------
-    epsilon : diagonal dominance of T (0 = identity, 1 = fully random)
-    beta    : exponent controlling upturn severity (default 1.5)
+    Paper-style ``ε ∈ [0,1]`` is recovered approximately for small ``ε``.
     """
-    eps_clipped = float(np.clip(epsilon, 0.0, 1.0 - 1e-9))
-    return 1.0 / max((1.0 - eps_clipped) ** beta, 1e-15)
+    eps = max(float(epsilon), 0.0)
+    u = eps / (1.0 + eps)
+    u = min(u, 1.0 - 1e-9)
+    return 1.0 / max((1.0 - u) ** beta, 1e-15)
 
 
 def factor_mixing(K: int, epsilon: float) -> float:
@@ -218,7 +216,7 @@ class BoundComponents:
 
     Attributes
     ----------
-    f_jpt      : JPT noise factor  D^3 / sqrt(m * gap)
+    f_jpt      : JPT noise factor  D^{3/2} / sqrt(m * gap)
     f_channel  : channel gain      1 / sqrt(min(N, N*))
     f_cond     : CPD conditioning  1 / (1 - sigma^2)
     f_cp_degen : CP degeneracy     1 / (1 - eps)^beta
@@ -258,7 +256,7 @@ class BoundComponents:
             f"  Emission overlap σ:    {self.sigma:.4f}",
             f"  Channel sat. N*:       {self.N_star:.1f}  (effective N = {N_eff:.1f})",
             "-" * 56,
-            f"  f_jpt   D³/√(m·gap):     {self.f_jpt:.4e}",
+            f"  f_jpt   D^{{3/2}}/√(m·gap):  {self.f_jpt:.4e}",
             f"  f_chan  1/√min(N,N*):     {self.f_channel:.4f}",
             f"  f_cond  1/(1-σ²):         {self.f_cond:.4f}",
             f"  f_cpd   1/(1-ε)^β:        {self.f_cp_degen:.4f}  (β={self.beta})",

@@ -1,4 +1,4 @@
-"""Fit 2 — CPDAlsDelayFit: pure ALS pass, then a single delayed structure blend.
+"""CPDAlsDelayFit (experimental): pure ALS pass, then delayed structure blend.
 
 Same unfoldings as ``CPDAlsFit`` but the Form-2 / ``O @ T`` structural blend is
 applied once *after* all three factors have been updated by plain ALS, rather

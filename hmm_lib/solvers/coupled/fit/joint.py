@@ -1,4 +1,4 @@
-"""Fit 5 — JointFit: proximal ALS toward Form-2 / OT structure.
+"""JointFit (experimental): proximal ALS toward Form-2 / OT structure.
 
 Replaces the earlier ADMM-lite dualisation (which clipped and stalled) with
 the closed-form ridge / proximal ALS already in ``hmm_lib.utils.cpd.ops``:

@@ -12,6 +12,10 @@ def proj_col_stochastic(M: np.ndarray) -> np.ndarray:
     Project each column onto the probability simplex via absolute-value
     normalisation (fast; standard for CPD).
 
+    Near-zero columns (sum ``< 1e-15`` after ``abs``) are left as **zero**
+    columns (divisor replaced by 1), not replaced by a uniform PMF.  Use
+    ``revive_cols`` / ``min_col_sum`` when dead-column revival is desired.
+
     For exact Euclidean projection see ``proj_simplex`` / ``proj_col_simplex``.
     """
     M = np.abs(M)

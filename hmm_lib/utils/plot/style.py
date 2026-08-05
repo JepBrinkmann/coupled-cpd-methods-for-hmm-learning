@@ -4,152 +4,261 @@ hmm_lib.utils.plot.style
 Shared colours, markers, and dash styles for all thesis plots (sweeps,
 demos, analysis).
 
-Uses MATLAB's default ``lines`` / ColorOrder palette: saturated, colourblind-
-friendlier than soft pastels, and consistent with classic MATLAB figures.
-Every named solver gets a fixed (colour, marker, linestyle) triple so legends
-remain readable without relying on colour alone.
+Seven colour **families** (muted rainbow, nudged ~10% toward white)::
+
+  1. Uncoupled   — orange-red
+  2. Fit 1 (als) — yellow / gold
+  3. Fit 2 (struct) — green
+  4. Fit 3 (extrap) — teal / cyan
+  5. BW          — blue
+  6. JPT build   — purple
+  7. Reserve     — soft red (experimental)
+
+Within a fit family, couplings get **noticeably different** shades of that
+hue.  Marker = fit family (hollow); linestyle = coupling letter.
 """
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
 
-# MATLAB R2014b+ default ColorOrder (RGB 0–1 → hex).
+# Fallback cycle for anonymous series (muted rainbow).
 MATLAB_LINES: Tuple[str, ...] = (
-    "#0072BD",  # blue
-    "#D95319",  # orange
+    "#E07060",  # soft red
+    "#D95319",  # terracotta orange-red
     "#EDB120",  # yellow
+    "#5AAD6A",  # green
+    "#3AADB0",  # teal
+    "#0072BD",  # blue
     "#7E2F8E",  # purple
-    "#77AC30",  # green
-    "#4DBEEE",  # cyan
-    "#A2142F",  # dark red
 )
 
-# Distinct markers (filled) for line / box overlays — colourblind-safe cue.
+# o/^/s first; cross for JPT; diamond/pentagon for BW; star last.
 MARKER_CYCLE: Tuple[str, ...] = (
-    "o", "s", "^", "D", "v", "P", "X", "*", "h", "8",
+    "o", "^", "s", "v", "D", "p", "x", "h", "d", "*",
 )
 
-# Dash styles for line plots (strings or ``(offset, onoffseq)`` tuples).
 LineStyle = Union[str, Tuple[int, Tuple[int, ...]]]
 LINESTYLE_CYCLE: Tuple[LineStyle, ...] = (
-    "-",                     # solid
-    "--",                    # dashed
-    "-.",                    # dash-dot
-    ":",                     # dotted
-    (0, (5, 1)),             # densely dashed
-    (0, (3, 1, 1, 1)),       # dash-dot compact
-    (0, (1, 1)),             # densely dotted
-    (0, (5, 1, 1, 1, 1, 1)), # dash-dot-dot
-    (0, (3, 5, 1, 5)),       # loose dash-dot
-    (0, (8, 2)),             # long dash
+    "-", "--", "-.", ":",
+    (0, (5, 1)), (0, (3, 1, 1, 1)), (0, (1, 1)),
+    (0, (5, 1, 1, 1, 1, 1)), (0, (3, 5, 1, 5)), (0, (8, 2)),
 )
 
-# Fixed identity for every solver name used in the repo.
-# Coupled combos use taxonomy IDs (1a, 1b, …); legacy names kept as aliases.
-METHOD_COLORS: Dict[str, str] = {
-    "Uncoupled":         MATLAB_LINES[0],  # blue
-    "1a":                MATLAB_LINES[2],  # yellow (als/soft — legacy Coupled)
-    "1b":                MATLAB_LINES[1],  # orange (als/nnls)
-    "3c":                MATLAB_LINES[4],  # green (bcd/pinv)
-    "4b":                MATLAB_LINES[5],  # cyan (struct/nnls)
-    "4c":                "#008B8B",        # dark cyan (struct/pinv)
-    "4g":                "#20B2AA",        # light sea green (struct/consensus)
-    "6a":                "#2E8B57",        # sea green (extrap/soft)
-    "6b":                "#8B008B",        # dark magenta (extrap/nnls)
-    "6c":                "#556B2F",        # dark olive (extrap/pinv)
-    "6g":                "#9932CC",        # dark orchid (extrap/consensus)
-    "3c_lambda":         MATLAB_LINES[3],  # purple
-    "3b":                "#C77C00",        # darker amber (bcd/nnls)
-    "3d":                MATLAB_LINES[6],  # dark red (bcd/mirror)
-    "BW_multistream":    "#003B70",        # deep navy (vs Uncoupled blue)
-    "BaumWelch":         "#003B70",
-    "BW_independent":    "#5B2C6F",        # muted purple
-    # Legacy aliases (same colours as canonical IDs).
-    "Coupled":           MATLAB_LINES[2],
-    "Coupled_ALS_NNLS":  MATLAB_LINES[1],
-    "PINV_BCD":          MATLAB_LINES[4],
-    "Structured_BCD":    MATLAB_LINES[5],
-    "PINV_BCD_Lambda":   MATLAB_LINES[3],
-    "PINV_BCD_Ridge":    MATLAB_LINES[3],
-    "NNLS_BCD":          "#C77C00",
-    "Mirror_BCD":        MATLAB_LINES[6],
+_COUPLING_LETTERS: Tuple[str, ...] = ("a", "b", "c", "d", "e", "f", "g", "h")
+
+# Marker by fit family — most distinct shapes first; always hollow.
+# Priority: o, ^, s, … ; cross reserved for JPT; star last (Reserve).
+_FIT_MARKER: Dict[str, Tuple[str, str]] = {
+    "1": ("^", "none"),   # triangle up — als
+    "2": ("s", "none"),   # square — struct
+    "3": ("v", "none"),   # triangle down — extrap
 }
 
-METHOD_MARKERS: Dict[str, str] = {
-    "Uncoupled":         "o",
-    "1a":                "s",
-    "1b":                "^",
-    "3c":                "D",
-    "4b":                "v",
-    "4c":                ">",
-    "4g":                "<",
-    "6a":                "P",
-    "6b":                "H",
-    "6c":                "d",
-    "6g":                "X",
-    "3c_lambda":         "+",
-    "3b":                "X",
-    "3d":                "h",
-    "BW_multistream":    "*",
-    "BaumWelch":         "*",
-    "BW_independent":    "8",
-    # Legacy aliases.
-    "Coupled":           "s",
-    "Coupled_ALS_NNLS":  "^",
-    "PINV_BCD":          "D",
-    "Structured_BCD":    "v",
-    "PINV_BCD_Lambda":   "P",
-    "PINV_BCD_Ridge":    "P",
-    "NNLS_BCD":          "X",
-    "Mirror_BCD":        "h",
+_COUPLING_LINESTYLES: Dict[str, LineStyle] = {
+    "a": "-",
+    "b": "--",
+    "c": "-.",
+    "d": ":",
+    "e": (0, (5, 1)),
+    "f": (0, (3, 1, 1, 1)),
+    "g": (0, (1, 1)),
+    "h": (0, (8, 2)),
 }
 
+# -----------------------------------------------------------------------
+# Muted rainbow families (~10% toward white vs previous picks).
+# -----------------------------------------------------------------------
+
+# Fit 1 — yellow family only; span light→dark for 3–4 concurrent series
+# (promising: 1a/1b/1h). Stay clear of Uncoupled terracotta and Fit-2 green.
+_FIT1_COLORS: Tuple[str, ...] = (
+    "#F0D24A",  # a bright gold-yellow (MATLAB-ish Coupled)
+    "#C87818",  # b deep amber — far from a in lightness
+    "#FFE66A",  # c pale lemon
+    "#9A6810",  # d dark mustard-brown
+    "#E8B820",  # e mid gold
+    "#B89028",  # f olive-gold (still yellow, not green)
+    "#FFF0A0",  # g cream-yellow
+    "#8A5810",  # h darkest ochre — distinct from a/b for perm_joint
+)
+
+# Fit 2 — greens
+_FIT2_COLORS: Tuple[str, ...] = (
+    "#5AAD6A",  # a
+    "#4A9A5A",  # b
+    "#6ABC78",  # c lighter
+    "#3A8A4A",  # d deeper
+    "#70B878",  # e
+    "#2E7A3E",  # f dark
+    "#88C890",  # g pale
+    "#508A58",  # h muted
+)
+
+# Fit 3 — teal / cyan (not purple)
+_FIT3_COLORS: Tuple[str, ...] = (
+    "#3AADB0",  # a
+    "#2A9A9E",  # b
+    "#4ABCBE",  # c lighter
+    "#22888C",  # d deeper
+    "#5AC4C0",  # e
+    "#1A7078",  # f dark teal
+    "#70D0CC",  # g pale
+    "#3A888C",  # h muted
+)
+
+_TAXONOMY_COLORS: Dict[str, str] = {
+    **{f"1{L}": _FIT1_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
+    **{f"2{L}": _FIT2_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
+    **{f"3{L}": _FIT3_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
+}
+
+JPT_METHOD = "JPT"
+RESERVE_METHOD = "Reserve"
+
+_STANDALONE_COLORS: Dict[str, str] = {
+    "Uncoupled": "#D95319",       # terracotta / MATLAB orange-red (reference fig)
+    "BW_multistream": "#0072BD",  # MATLAB blue
+    "BaumWelch": "#0072BD",
+    "BW_independent": "#4A90C8",  # lighter blue
+    JPT_METHOD: "#7E2F8E",        # MATLAB purple
+    RESERVE_METHOD: "#E07060",    # soft red
+}
+
+_STANDALONE_MARKERS: Dict[str, Tuple[str, str]] = {
+    "Uncoupled": ("o", "none"),       # circle
+    "BW_multistream": ("D", "none"),  # diamond
+    "BaumWelch": ("D", "none"),
+    "BW_independent": ("p", "none"),  # pentagon
+    JPT_METHOD: ("x", "none"),        # cross
+    RESERVE_METHOD: ("*", "none"),    # star last
+}
+
+_STANDALONE_LINESTYLES: Dict[str, LineStyle] = {
+    "Uncoupled": "-",
+    "BW_multistream": (0, (2, 1)),
+    "BaumWelch": (0, (2, 1)),
+    "BW_independent": (0, (4, 1, 1, 1)),
+    JPT_METHOD: (0, (1, 1.5)),
+    RESERVE_METHOD: (0, (6, 2, 1, 2)),
+}
+
+# Reserve-family shades (soft reds) for experimental / legacy BCD keys
+_RESERVE_SHADES: Tuple[str, ...] = (
+    "#E07060", "#D06058", "#E88880", "#C05048",
+    "#F09890", "#B04840", "#E87870", "#A04038",
+)
+
+_V1_TO_V2_COMBO: Dict[str, str] = {
+    "4a": "2a", "4b": "2b", "4c": "2c", "4d": "2d",
+    "4e": "2e", "4f": "2f", "4g": "2g", "4l": "2h",
+    "6a": "3a", "6b": "3b", "6c": "3c", "6d": "3d",
+    "6e": "3e", "6f": "3f", "6g": "3g", "6l": "3h",
+    "1l": "1h",
+}
+
+
+def _combo_taxonomy_key(key: str) -> Optional[str]:
+    k = str(key).strip()
+    if len(k) == 2 and k[0] in "123" and k[1] in _COUPLING_LETTERS:
+        return k
+    if k in _V1_TO_V2_COMBO:
+        return _V1_TO_V2_COMBO[k]
+    return None
+
+
+def _build_taxonomy_styles() -> Tuple[
+    Dict[str, str], Dict[str, str], Dict[str, LineStyle],
+]:
+    colors: Dict[str, str] = dict(_STANDALONE_COLORS)
+    markers: Dict[str, str] = {}
+    linestyles: Dict[str, LineStyle] = dict(_STANDALONE_LINESTYLES)
+
+    for combo, color in _TAXONOMY_COLORS.items():
+        colors[combo] = color
+        markers[combo] = _FIT_MARKER[combo[0]][0]
+        linestyles[combo] = _COUPLING_LINESTYLES[combo[1]]
+
+    for v1, v2 in _V1_TO_V2_COMBO.items():
+        colors[v1] = colors[v2]
+        markers[v1] = markers[v2]
+        linestyles[v1] = linestyles[v2]
+
+    for name, (mk, _) in _STANDALONE_MARKERS.items():
+        markers[name] = mk
+
+    return colors, markers, linestyles
+
+
+_METHOD_COLORS, _METHOD_MARKERS, _METHOD_LINESTYLES = _build_taxonomy_styles()
+
+_LEGACY_COLORS: Dict[str, str] = {
+    "bcd+stacked_pinv": _RESERVE_SHADES[0],
+    "bcd+stacked_nnls": _RESERVE_SHADES[1],
+    "bcd+stacked_mirror": _RESERVE_SHADES[2],
+    "bcd+stacked_pinv_lambda": _RESERVE_SHADES[3],
+    "Coupled": _FIT1_COLORS[0],
+    "Coupled_ALS_NNLS": _FIT1_COLORS[1],
+    "PINV_BCD": _RESERVE_SHADES[0],
+    "Structured_BCD": _FIT2_COLORS[1],
+    "PINV_BCD_Lambda": _RESERVE_SHADES[3],
+    "PINV_BCD_Ridge": _RESERVE_SHADES[4],
+    "NNLS_BCD": _RESERVE_SHADES[1],
+    "Mirror_BCD": _RESERVE_SHADES[2],
+}
+
+_LEGACY_MARKERS: Dict[str, str] = {
+    "bcd+stacked_pinv": "h",
+    "bcd+stacked_nnls": "h",
+    "bcd+stacked_mirror": "h",
+    "bcd+stacked_pinv_lambda": "h",
+    "Coupled": "^",
+    "Coupled_ALS_NNLS": "^",
+    "PINV_BCD": "h",
+    "Structured_BCD": "s",
+    "PINV_BCD_Lambda": "h",
+    "PINV_BCD_Ridge": "h",
+    "NNLS_BCD": "h",
+    "Mirror_BCD": "h",
+}
+
+_LEGACY_LINESTYLES: Dict[str, LineStyle] = {
+    "bcd+stacked_pinv": ":",
+    "bcd+stacked_nnls": "--",
+    "bcd+stacked_mirror": "-.",
+    "bcd+stacked_pinv_lambda": (0, (4, 2, 1, 2)),
+    "Coupled": "-",
+    "Coupled_ALS_NNLS": "--",
+    "PINV_BCD": ":",
+    "Structured_BCD": "--",
+    "PINV_BCD_Lambda": (0, (4, 2, 1, 2)),
+    "PINV_BCD_Ridge": (0, (4, 2, 1, 2)),
+    "NNLS_BCD": "--",
+    "Mirror_BCD": "-.",
+}
+
+METHOD_COLORS: Dict[str, str] = {**_METHOD_COLORS, **_LEGACY_COLORS}
+METHOD_MARKERS: Dict[str, str] = {**_METHOD_MARKERS, **_LEGACY_MARKERS}
 METHOD_LINESTYLES: Dict[str, LineStyle] = {
-    "Uncoupled":         "-",
-    "1a":                "--",
-    "1b":                "-.",
-    "3c":                ":",
-    "4b":                (0, (5, 1)),
-    "4c":                (0, (3, 1, 1, 1)),
-    "4g":                (0, (1, 1)),
-    "6a":                (0, (5, 1, 1, 1, 1, 1)),
-    "6b":                (0, (3, 5, 1, 5)),
-    "6c":                (0, (8, 2)),
-    "6g":                (0, (2, 2, 6, 2)),
-    "3c_lambda":         (0, (4, 2, 1, 2)),
-    "3b":                (0, (6, 2)),
-    "3d":                (0, (1, 2, 1, 2, 5, 2)),
-    "BW_multistream":    (0, (2, 1)),
-    "BaumWelch":         (0, (2, 1)),
-    "BW_independent":    (0, (4, 1, 1, 1)),
-    # Legacy aliases.
-    "Coupled":           "--",
-    "Coupled_ALS_NNLS":  "-.",
-    "PINV_BCD":          ":",
-    "Structured_BCD":    (0, (5, 1)),
-    "PINV_BCD_Lambda":   (0, (4, 2, 1, 2)),
-    "PINV_BCD_Ridge":    (0, (4, 2, 1, 2)),
-    "NNLS_BCD":          (0, (6, 2)),
-    "Mirror_BCD":        (0, (1, 2, 1, 2, 5, 2)),
+    **_METHOD_LINESTYLES, **_LEGACY_LINESTYLES,
 }
 
 
 def _style_lookup_key(name: str) -> str:
-    """Map λ-variants / legacy names onto a METHOD_* key when possible."""
     try:
         from hmm_lib.solvers.coupled.naming import canonicalize_method
         key = canonicalize_method(name)
     except Exception:
         key = name
-    # ``3c λ=1e-2`` → colour of ``3c``
     if " λ=" in key:
         key = key.split(" λ=", 1)[0].strip()
+    combo = _combo_taxonomy_key(key)
+    if combo is not None:
+        return combo
     return key
 
 
 def method_color(name: str, fallback_index: int = 0) -> str:
-    """Colour for a named method (or MATLAB cycle fallback)."""
     key = _style_lookup_key(name)
     if key in METHOD_COLORS:
         return METHOD_COLORS[key]
@@ -159,7 +268,6 @@ def method_color(name: str, fallback_index: int = 0) -> str:
 
 
 def method_marker(name: str, fallback_index: int = 0) -> str:
-    """Marker for a named method (or cycle fallback)."""
     key = _style_lookup_key(name)
     if key in METHOD_MARKERS:
         return METHOD_MARKERS[key]
@@ -169,7 +277,6 @@ def method_marker(name: str, fallback_index: int = 0) -> str:
 
 
 def method_linestyle(name: str, fallback_index: int = 0) -> LineStyle:
-    """Linestyle / dash pattern for a named method (or cycle fallback)."""
     key = _style_lookup_key(name)
     if key in METHOD_LINESTYLES:
         return METHOD_LINESTYLES[key]
@@ -178,41 +285,76 @@ def method_linestyle(name: str, fallback_index: int = 0) -> LineStyle:
     return LINESTYLE_CYCLE[fallback_index % len(LINESTYLE_CYCLE)]
 
 
+def method_marker_fillstyle(name: str) -> str:
+    """Always hollow (``'none'``) for crisp colourblind-safe outlines."""
+    return "none"
+
+
+def method_marker_props(
+    name: str,
+    fallback_index: int = 0,
+) -> Dict[str, Any]:
+    """Matplotlib marker kwargs for lines, errorbars, and legend handles."""
+    color = method_color(name, fallback_index)
+    mk = method_marker(name, fallback_index)
+    return {
+        "marker": mk,
+        "fillstyle": "none",
+        "markerfacecolor": "none",
+        "markeredgecolor": color,
+        "markeredgewidth": 1.35,
+        "color": color,
+    }
+
+
+def pale_color(hex_color: str, mix: float = 0.55) -> str:
+    """
+    Mix ``hex_color`` toward white for pale box fills.
+
+    ``mix`` in [0, 1] is the white fraction (0.55 ≈ noticeably lighter fill
+    while borders/markers keep the full colour).
+    """
+    h = str(hex_color).lstrip("#")
+    if len(h) != 6:
+        return hex_color
+    try:
+        r = int(h[0:2], 16)
+        g = int(h[2:4], 16)
+        b = int(h[4:6], 16)
+    except ValueError:
+        return hex_color
+    t = max(0.0, min(1.0, float(mix)))
+    r = int(round(r * (1.0 - t) + 255 * t))
+    g = int(round(g * (1.0 - t) + 255 * t))
+    b = int(round(b * (1.0 - t) + 255 * t))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
 def method_palette(
     methods: Optional[Iterable[str]] = None,
 ) -> Dict[str, str]:
-    """``{method: colour}`` for the given names (or all known methods)."""
     if methods is None:
         return dict(METHOD_COLORS)
-    return {
-        m: method_color(m, i) for i, m in enumerate(methods)
-    }
+    return {m: method_color(m, i) for i, m in enumerate(methods)}
 
 
 def method_markers(
     methods: Optional[Iterable[str]] = None,
 ) -> Dict[str, str]:
-    """``{method: marker}`` for the given names (or all known methods)."""
     if methods is None:
         return dict(METHOD_MARKERS)
-    return {
-        m: method_marker(m, i) for i, m in enumerate(methods)
-    }
+    return {m: method_marker(m, i) for i, m in enumerate(methods)}
 
 
 def method_linestyles(
     methods: Optional[Iterable[str]] = None,
 ) -> Dict[str, LineStyle]:
-    """``{method: linestyle}`` for the given names (or all known methods)."""
     if methods is None:
         return dict(METHOD_LINESTYLES)
-    return {
-        m: method_linestyle(m, i) for i, m in enumerate(methods)
-    }
+    return {m: method_linestyle(m, i) for i, m in enumerate(methods)}
 
 
 def series_style(index: int) -> Tuple[str, str, LineStyle]:
-    """(colour, marker, linestyle) for the ``index``-th anonymous series."""
     return (
         MATLAB_LINES[index % len(MATLAB_LINES)],
         MARKER_CYCLE[index % len(MARKER_CYCLE)],
@@ -221,15 +363,12 @@ def series_style(index: int) -> Tuple[str, str, LineStyle]:
 
 
 def series_colors(n: int) -> List[str]:
-    """``n`` colours from the MATLAB cycle (for non-method curves)."""
     return [MATLAB_LINES[i % len(MATLAB_LINES)] for i in range(n)]
 
 
 def series_markers(n: int) -> List[str]:
-    """``n`` markers from the shared cycle."""
     return [MARKER_CYCLE[i % len(MARKER_CYCLE)] for i in range(n)]
 
 
 def series_linestyles(n: int) -> List[LineStyle]:
-    """``n`` dash styles from the shared cycle."""
     return [LINESTYLE_CYCLE[i % len(LINESTYLE_CYCLE)] for i in range(n)]

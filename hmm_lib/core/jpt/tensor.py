@@ -220,18 +220,23 @@ class JPTBuilder:
         pi: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
-        CPD factors ``(A, B, C, lam)`` for one HMM channel.
+        CPD factors ``(A, B, C, lam)`` for one HMM channel (Form 2).
 
-        ``A`` is the posterior backward factor
-        ``O diag(pi) T^T diag(T pi)^{-1}``; ``lam = pi`` scales the rank-1 terms.
+        Assumes ``X_{t-1} ∼ π``.  Then middle-state weights are
+        ``lam = Tπ = P(X_t)``, and
+
+            A = O diag(π) Tᵀ diag(Tπ)⁻¹
+            B = O,  C = O T.
+
+        Under stationarity (``Tπ = π``) this recovers ``lam = π``.
         """
-        lam = np.asarray(pi, dtype=np.float64)
-        Tpi = T @ lam
+        pi = np.asarray(pi, dtype=np.float64)
+        Tpi = T @ pi
         inv = np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
-        A = O @ np.diag(lam) @ T.T @ inv
+        A = O @ np.diag(pi) @ T.T @ inv
         B = O
         C = O @ T
-        return A, B, C, lam
+        return A, B, C, Tpi
 
     @staticmethod
     def from_observations(
@@ -265,11 +270,10 @@ class JPTBuilder:
         """
         Analytical JPT from HMM parameters for one channel.
 
-        Computes
+        Computes the joint with ``X_{t-1} ∼ π`` via Form-2 factors and
+        weights ``lam = Tπ`` (equals ``π`` under stationarity)::
 
-            P[a, b, c] = sum_k pi[k] P(y_{t-1}=a | x_t=k) O[b,k] P(y_{t+1}=c | x_t=k)
-
-        via ``[[lam; A, B, C]]`` with ``lam = pi`` (matches :meth:`HMM.true_jpt`).
+            P[a, b, c] = sum_k (Tπ)[k] A[a,k] O[b,k] (OT)[c,k]
         """
         A, B, C, lam = JPTBuilder._factors_from_OTpi(O, T, pi)
         return JPTBuilder.from_factors(A, B, C, lam)
@@ -307,7 +311,7 @@ class JPTBuilder:
         T: np.ndarray,
         pi: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """CPD factors ``(A, B, C, lam)`` for :meth:`from_OTpi` with ``lam = pi``."""
+        """CPD factors ``(A, B, C, lam)`` for :meth:`from_OTpi` with ``lam = Tπ``."""
         return JPTBuilder._factors_from_OTpi(O, T, pi)
 
     @staticmethod

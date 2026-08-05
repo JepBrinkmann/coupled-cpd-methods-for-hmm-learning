@@ -27,7 +27,6 @@ class SolverParams:
     md_inner: int = 3
     align_freq: int = 1
     lambda_A: float = 1.0
-    use_nnls_O: bool = False
     o_passes: int = 2
     simplex_proj: str = "abs"
     min_col_sum: float = 1e-8
@@ -89,3 +88,7 @@ class SolverState:
     pi: np.ndarray
     iter: int = 0
     T_prev: Optional[np.ndarray] = None
+    # Cumulative per-channel permutation matrices applied by the coupling
+    # block since the last fit step consumed them (``F ← F @ Pi.T``).
+    # Fit blocks with labelled caches (e.g. extrap) must apply the same map.
+    channel_Pi: Optional[List[np.ndarray]] = None

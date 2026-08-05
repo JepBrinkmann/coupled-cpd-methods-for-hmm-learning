@@ -9,11 +9,15 @@ import numpy as np
 from hmm_lib.solvers.coupled.coupling import (
     CombinedForm2Coupling,
     ConsensusCoupling,
+    EMBridgeCoupling,
     ManifoldPGCoupling,
+    PermJointCoupling,
+    SoftPermCoupling,
     SoftProbeCoupling,
     StackedMirrorCoupling,
     StackedNNLSCoupling,
     StackedPinvCoupling,
+    StructTCoupling,
 )
 from hmm_lib.solvers.coupled.driver import JPTSolver
 from hmm_lib.solvers.coupled.fit import (
@@ -25,6 +29,7 @@ from hmm_lib.solvers.coupled.fit import (
     Form2MMFit,
     HybridFit,
     JointFit,
+    MomentEMFit,
 )
 from hmm_lib.solvers.coupled.state import SolverParams
 from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
@@ -32,20 +37,33 @@ from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
 
 FIT_BLOCKS: Dict[str, Type] = {
     "cpd_als": CPDAlsFit,
-    "cpd_als_delay": CPDAlsDelayFit,
-    "cpd_als_extrap": CPDAlsExtrapFit,
-    "cpd_cyclic": CPDCyclicFit,
-    "bcd": BCDFit,
-    "form2_mm": Form2MMFit,
     "hybrid": HybridFit,
+    "cpd_als_extrap": CPDAlsExtrapFit,
+    # Experimental (kept constructible; not in primary taxonomy 1–3)
+    "cpd_als_delay": CPDAlsDelayFit,
+    "bcd": BCDFit,
     "joint": JointFit,
+    "moment_em": MomentEMFit,
+    "cpd_cyclic": CPDCyclicFit,
+    "form2_mm": Form2MMFit,
 }
 
-# Taxonomy 1–5 first; experimental fits appended (not in mild default panel).
+# Competitive panel (taxonomy 1–3). ``cpd_als`` = 1 is frozen.
 FIT_BLOCK_ORDER = [
-    "cpd_als", "cpd_als_delay", "bcd", "hybrid", "joint", "cpd_als_extrap",
+    "cpd_als",
+    "hybrid",
+    "cpd_als_extrap",
 ]
-FIT_BLOCK_EXPERIMENTAL = ["cpd_cyclic", "form2_mm"]
+
+# Tried on mild; not competitive until a major redesign.
+FIT_BLOCK_EXPERIMENTAL = [
+    "cpd_als_delay",
+    "bcd",
+    "joint",
+    "moment_em",
+    "cpd_cyclic",
+    "form2_mm",
+]
 
 COUPLING_BLOCKS: Dict[str, Type] = {
     "soft_probe": SoftProbeCoupling,
@@ -55,8 +73,14 @@ COUPLING_BLOCKS: Dict[str, Type] = {
     "manifold_pg": ManifoldPGCoupling,
     "combined_form2": CombinedForm2Coupling,
     "probe_consensus": ConsensusCoupling,
+    "perm_joint": PermJointCoupling,
+    # Experimental
+    "soft_perm": SoftPermCoupling,
+    "struct_T": StructTCoupling,
+    "em_bridge": EMBridgeCoupling,
 }
 
+# Competitive panel (taxonomy a–h). ``soft_probe`` = a is frozen.
 COUPLING_BLOCK_ORDER = [
     "soft_probe",
     "stacked_nnls",
@@ -65,6 +89,13 @@ COUPLING_BLOCK_ORDER = [
     "manifold_pg",
     "combined_form2",
     "probe_consensus",
+    "perm_joint",
+]
+
+COUPLING_BLOCK_EXPERIMENTAL = [
+    "soft_perm",
+    "struct_T",
+    "em_bridge",
 ]
 
 # Legacy named combos (+ taxonomy IDs as aliases)
@@ -75,18 +106,41 @@ NAMED_COMBOS: Dict[str, Tuple[str, str]] = {
     "nnls_bcd": ("bcd", "stacked_nnls"),
     "mirror_bcd": ("bcd", "stacked_mirror"),
     "structured": ("hybrid", "stacked_nnls"),
-    # Taxonomy IDs (preferred)
+    # Taxonomy v2 IDs (preferred)
     "1a": ("cpd_als", "soft_probe"),
     "1b": ("cpd_als", "stacked_nnls"),
-    "3b": ("bcd", "stacked_nnls"),
-    "3c": ("bcd", "stacked_pinv"),
-    "3d": ("bcd", "stacked_mirror"),
+    "1c": ("cpd_als", "stacked_pinv"),
+    "1d": ("cpd_als", "stacked_mirror"),
+    "1e": ("cpd_als", "manifold_pg"),
+    "1f": ("cpd_als", "combined_form2"),
+    "1g": ("cpd_als", "probe_consensus"),
+    "1h": ("cpd_als", "perm_joint"),
+    "2a": ("hybrid", "soft_probe"),
+    "2b": ("hybrid", "stacked_nnls"),
+    "2c": ("hybrid", "stacked_pinv"),
+    "2d": ("hybrid", "stacked_mirror"),
+    "2e": ("hybrid", "manifold_pg"),
+    "2f": ("hybrid", "combined_form2"),
+    "2g": ("hybrid", "probe_consensus"),
+    "2h": ("hybrid", "perm_joint"),
+    "3a": ("cpd_als_extrap", "soft_probe"),
+    "3b": ("cpd_als_extrap", "stacked_nnls"),
+    "3c": ("cpd_als_extrap", "stacked_pinv"),
+    "3d": ("cpd_als_extrap", "stacked_mirror"),
+    "3e": ("cpd_als_extrap", "manifold_pg"),
+    "3f": ("cpd_als_extrap", "combined_form2"),
+    "3g": ("cpd_als_extrap", "probe_consensus"),
+    "3h": ("cpd_als_extrap", "perm_joint"),
+    # v1 aliases still accepted
+    "4a": ("hybrid", "soft_probe"),
     "4b": ("hybrid", "stacked_nnls"),
     "4c": ("hybrid", "stacked_pinv"),
     "4d": ("hybrid", "stacked_mirror"),
     "4e": ("hybrid", "manifold_pg"),
     "4f": ("hybrid", "combined_form2"),
     "4g": ("hybrid", "probe_consensus"),
+    "4h": ("hybrid", "perm_joint"),
+    "4l": ("hybrid", "perm_joint"),
     "6a": ("cpd_als_extrap", "soft_probe"),
     "6b": ("cpd_als_extrap", "stacked_nnls"),
     "6c": ("cpd_als_extrap", "stacked_pinv"),
@@ -94,6 +148,8 @@ NAMED_COMBOS: Dict[str, Tuple[str, str]] = {
     "6e": ("cpd_als_extrap", "manifold_pg"),
     "6f": ("cpd_als_extrap", "combined_form2"),
     "6g": ("cpd_als_extrap", "probe_consensus"),
+    "6h": ("cpd_als_extrap", "perm_joint"),
+    "6l": ("cpd_als_extrap", "perm_joint"),
 }
 
 
@@ -115,7 +171,6 @@ def make_solver(
     md_inner: int = 3,
     align_freq: int = 1,
     lambda_A: float = 1.0,
-    use_nnls_O: bool = False,
     o_passes: int = 2,
     simplex_proj: str = "abs",
     min_col_sum: float = 1e-8,
@@ -149,7 +204,6 @@ def make_solver(
         md_inner=md_inner,
         align_freq=align_freq,
         lambda_A=lambda_A,
-        use_nnls_O=use_nnls_O,
         o_passes=o_passes,
         simplex_proj=simplex_proj,
         min_col_sum=min_col_sum,
@@ -171,30 +225,62 @@ def make_solver(
 
 
 def make_named_solver(name: str, **kwargs) -> JPTSolver:
-    key = name.lower().replace("-", "_")
-    # Accept taxonomy IDs case-sensitively via NAMED_COMBOS first.
-    if name in NAMED_COMBOS:
-        fit, coupling = NAMED_COMBOS[name]
-        legacy = name
+    from hmm_lib.solvers.coupled.naming import canonicalize_method
+
+    raw = str(name).strip()
+    key = raw.lower().replace("-", "_")
+    canon = canonicalize_method(raw)
+
+    fit = coupling = None
+    legacy = None
+
+    if raw in NAMED_COMBOS:
+        fit, coupling = NAMED_COMBOS[raw]
+        legacy = raw
     elif key in NAMED_COMBOS:
         fit, coupling = NAMED_COMBOS[key]
         legacy = key
-    else:
-        raise ValueError(f"unknown combo {name!r}; choose from {sorted(NAMED_COMBOS)}")
-    # Sensible defaults matching legacy classes
-    if legacy in {"coupled", "1a"} and "rho" not in kwargs:
+    elif canon in NAMED_COMBOS:
+        fit, coupling = NAMED_COMBOS[canon]
+        legacy = canon
+    elif "+" in canon:
+        f, c = canon.split("+", 1)
+        f, c = f.strip(), c.strip()
+        if f in FIT_BLOCKS and c in COUPLING_BLOCKS:
+            fit, coupling = f, c
+            legacy = canon
+
+    if fit is None or coupling is None:
+        raise ValueError(
+            f"unknown combo {name!r}; choose from {sorted(NAMED_COMBOS)} "
+            f"or a registry key like 'bcd+stacked_pinv' / legacy class name"
+        )
+
+    # Sensible defaults matching legacy classes / taxonomy IDs
+    if legacy in {"coupled", "1a", "Coupled", "CoupledCPD"} and "rho" not in kwargs:
         kwargs.setdefault("rho", 0.85)
         kwargs.setdefault("max_iter", 2500)
-    if legacy in {"coupled_als_nnls", "1b"} and "rho" not in kwargs:
+    if legacy in {"coupled_als_nnls", "1b", "ALS+NNLS"} and "rho" not in kwargs:
         kwargs.setdefault("rho", 0.0)
-    if legacy in {"mirror_bcd", "3d"}:
+    if legacy in {"mirror_bcd", "bcd+stacked_mirror"}:
         kwargs.setdefault("init", "identity_perturbed")
-    if legacy in {"6a", "6b", "6c", "6d", "6e", "6f", "6g"} or (
-        isinstance(name, str) and name.startswith("6") and len(name) == 2
+    # Extrap (v2 fit 3 / v1 fit 6)
+    if (
+        legacy in {
+            "3a", "3b", "3c", "3d", "3e", "3f", "3g", "3h",
+            "6a", "6b", "6c", "6d", "6e", "6f", "6g", "6h", "6l",
+        }
+        or (isinstance(legacy, str) and len(legacy) == 2 and legacy[0] in "36"
+            and legacy[1] in "abcdefgh")
+        or fit == "cpd_als_extrap"
     ):
+        # Only auto-enable γ when constructed via a named/extrap ID path,
+        # not when the user already set momentum_beta.
         kwargs.setdefault("momentum_beta", 0.1)
-    if legacy in {"6a"} and "rho" not in kwargs:
+    if legacy in {"3a", "6a"} and "rho" not in kwargs:
         kwargs.setdefault("rho", 0.85)
-    if legacy in {"4g", "6g", "1g"} and "rho" not in kwargs:
+    if legacy in {"2g", "3g", "4g", "6g", "1g"} and "rho" not in kwargs:
         kwargs.setdefault("rho", 0.85)
+    if coupling == "perm_joint":
+        kwargs.setdefault("md_inner", 2)
     return make_solver(fit, coupling, **kwargs)

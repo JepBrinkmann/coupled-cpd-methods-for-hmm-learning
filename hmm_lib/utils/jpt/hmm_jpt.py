@@ -24,15 +24,31 @@ def hmm_to_cpd_factors(
         B = O
         C = O T
 
-    Reconstruct the JPT with **weights** ``λ = π``::
+    Reconstruct the JPT with **weights** ``λ = Tπ`` (equals ``π`` under
+    stationarity)::
 
-        P = [[π; A, B, C]] = sum_k π[k] A[:,k] ⊗ B[:,k] ⊗ C[:,k]
+        P = [[Tπ; A, B, C]]
 
     (see ``reconstruct_jpt_from_OTpi`` / ``cpd_reconstruct_lambda``).
     """
     Tpi = T @ pi
     A = O @ np.diag(pi) @ T.T @ np.diag(1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15))
     return A, O, O @ T
+
+
+def reconstruct_jpt_from_OTpi(
+    O: np.ndarray,
+    T: np.ndarray,
+    pi: np.ndarray,
+) -> np.ndarray:
+    """
+    Analytical HMM JPT for one channel (matches ``HMM.true_jpt``).
+
+    Builds Form-2 factors ``(A,B,C)`` and reconstructs the weighted CPD
+    ``P = [[Tπ; A, B, C]]``.  Under stationarity ``Tπ = π``.
+    """
+    A, B, C = hmm_to_cpd_factors(O, T, pi)
+    return cpd_reconstruct_lambda(A, B, C, T @ pi)
 
 
 def cpd_factors_to_hmm(
@@ -48,21 +64,6 @@ def cpd_factors_to_hmm(
     s = pi.sum()
     pi = pi / s if s > 1e-15 else np.ones(len(lam)) / len(lam)
     return T, O, pi
-
-
-def reconstruct_jpt_from_OTpi(
-    O: np.ndarray,
-    T: np.ndarray,
-    pi: np.ndarray,
-) -> np.ndarray:
-    """
-    Analytical HMM JPT for one channel (matches ``HMM.true_jpt``).
-
-    Builds Form-2 factors ``(A,B,C)`` and reconstructs the **weighted** CPD
-    ``P = [[π; A, B, C]]``.
-    """
-    A, B, C = hmm_to_cpd_factors(O, T, pi)
-    return cpd_reconstruct_lambda(A, B, C, pi)
 
 
 def total_jpt_frobenius_norm(jpts: List[np.ndarray]) -> float:

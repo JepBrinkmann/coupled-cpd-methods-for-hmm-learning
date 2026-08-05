@@ -244,18 +244,17 @@ class HMM:
         """
         Analytical joint probability tensor for channel n.
 
-        Returns the actual joint distribution
+        Returns the actual joint distribution with ``X_{t-1} ∼ π``::
 
-            P[a, b, c] = P(y_{t-1}=a, y_t=b, y_{t+1}=c)
-                      = sum_k pi[k] * P(y_{t-1}=a | x_t=k)
-                                    * O[n][b, k]
-                                    * P(y_{t+1}=c | x_t=k),
+            P[a, b, c] = sum_k (Tπ)[k] * P(y_{t-1}=a | x_t=k)
+                                       * O[n][b, k]
+                                       * P(y_{t+1}=c | x_t=k)
 
-        so ``P.sum() == 1`` (up to floating-point noise) and the tensor is
-        directly comparable to an empirical JPT from
+        Under stationarity ``Tπ = π``.  ``P.sum() == 1`` (up to floating-point)
+        and the tensor is directly comparable to an empirical JPT from
         :meth:`~hmm_lib.core.jpt.JPTBuilder.from_observations`.
 
-        Decomposed as ``[[lam; A, B, C]]`` with ``lam = pi`` and
+        Decomposed as ``[[lam; A, B, C]]`` with ``lam = Tπ`` and
 
             A = O diag(pi) T^T diag(T pi)^{-1}
             B = O,  C = O T.

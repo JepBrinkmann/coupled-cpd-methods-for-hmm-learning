@@ -1,4 +1,4 @@
-"""Fit — CPDAlsExtrapFit: mild Bro-style extrapolated CP-ALS + Form-2 blend.
+"""Fit 3 — CPDAlsExtrapFit: mild Bro-style extrapolated CP-ALS + Form-2 blend.
 
 Caches the **previous projected ALS proposals** (not the blended state) and
 applies a small extrapolation before the ``α``-blend::
@@ -9,6 +9,17 @@ applies a small extrapolation before the ``α``-blend::
 
 Default ``γ = params.momentum_beta``.  Use ``γ ∈ [0.05, 0.2]``; large ``γ``
 (e.g. 0.4) overshoots and collapses accuracy.
+
+``make_named_solver("3*")`` defaults ``momentum_beta=0.1``; bare
+``make_solver("cpd_als_extrap", …)`` leaves ``γ=0`` (extrap off).
+
+Labelling caveat
+----------------
+Coupling may column-permute ``state.A/O/C`` and record ``state.channel_Pi``.
+Tried fixes (permute the ALS cache, or zero γ after a non-identity perm)
+both **regressed** mild ``C_total`` versus leaving the cache unmoved.
+This block therefore clears ``channel_Pi`` and does not sync the cache.
+Prefer small γ; cross-label Bro steps remain a known limitation.
 """
 
 from __future__ import annotations
@@ -44,6 +55,8 @@ class CPDAlsExtrapFit:
 
     def step(self, state: SolverState, ctx: SolverContext) -> SolverState:
         self._ensure_cache(state)
+        # Drop coupling perm records; see module docstring (labelling caveat).
+        state.channel_Pi = None
         assert (
             self._A_als_prev is not None
             and self._O_als_prev is not None

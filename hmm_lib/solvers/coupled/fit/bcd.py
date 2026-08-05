@@ -1,6 +1,8 @@
-"""Fit 3 — BCDFit: block-coordinate O update with T, pi fixed.
+"""BCDFit (experimental): block-coordinate O update with T, pi fixed.
 
-Ported from ``hmm_lib.solvers.cpd.pinv_bcd.PINV_BCD_CPD`` (Block O).
+Persists ``A, O, C``.  After mode-2 ALS on ``O``, rebuilds ``A = Form2`` and
+a **data-driven** mode-3 ``C`` (``mode3_C_target``), not ``C = OT`` — so
+stacked couplings retain a residual.
 """
 
 from __future__ import annotations

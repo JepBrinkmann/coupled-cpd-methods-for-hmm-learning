@@ -40,6 +40,7 @@ from hmm_lib.utils.plot.style import (
     method_color,
     method_linestyle,
     method_marker,
+    pale_color,
 )
 from hmm_lib.solvers.coupled.naming import method_legend
 
@@ -380,7 +381,7 @@ def plot_jpt_convergence_normalized(
     ),
     title_top: str = r"vs ${}^{\infty}\underline{\mathbf{P}}$",
     title_bottom: str = r"vs ${}^{(m)}\underline{\mathbf{P}}$",
-    floor_label: (
+    floor_label: str = (
         r"Sampling floor "
         r"$\|{}^{(m)}\underline{\mathbf{P}}-{}^{\infty}\underline{\mathbf{P}}\|"
         r"/\|{}^{\infty}\underline{\mathbf{P}}\|$"
@@ -645,8 +646,8 @@ def plot_error_boxplot(
     for i, (patch, name) in enumerate(zip(bp["boxes"], methods)):
         color = method_color(name, i)
         marker = method_marker(name, i)
-        patch.set_facecolor(color)
-        patch.set_alpha(0.75)
+        patch.set_facecolor(pale_color(color, mix=0.55))
+        patch.set_alpha(0.78)
         patch.set_edgecolor(color)
         # Overlay trial points with method markers (colourblind cue).
         vals = np.asarray(all_errors[name], dtype=float)

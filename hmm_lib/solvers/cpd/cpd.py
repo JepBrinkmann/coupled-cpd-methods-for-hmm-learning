@@ -13,7 +13,7 @@ from hmm_lib.utils.math import proj_col_stochastic
 
 
 def form2_A(O: np.ndarray, T: np.ndarray, pi: np.ndarray) -> np.ndarray:
-    """Form-2 factor A = O diag(π) Tᵀ diag(Tπ)⁻¹."""
+    """Form-2 factor A = O diag(π) Tᵀ diag(Tπ)⁻¹ (valid with weight λ=Tπ)."""
     Tpi = T @ pi
     inv = 1.0 / np.where(Tpi > 1e-15, Tpi, 1e-15)
     return O @ np.diag(pi) @ T.T @ np.diag(inv)

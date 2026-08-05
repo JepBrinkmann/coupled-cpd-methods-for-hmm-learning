@@ -8,8 +8,8 @@ import numpy as np
 
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
 from hmm_lib.utils.matching.permutation import (
-    align_channels_by_transition,
     apply_permutation,
+    pick_medoid_transition_index,
     transition_alignment_Pi,
 )
 from hmm_lib.utils.math import proj_col_simplex, proj_col_stochastic
@@ -43,6 +43,21 @@ def apply_lambda_T(T: np.ndarray, lambda_T: float, K: int) -> np.ndarray:
     return (1.0 - w) * T + w * np.eye(K)
 
 
+def _ensure_channel_Pi(state: SolverState, N: int, K: int) -> List[np.ndarray]:
+    if state.channel_Pi is None or len(state.channel_Pi) != N:
+        state.channel_Pi = [np.eye(K) for _ in range(N)]
+    return state.channel_Pi
+
+
+def record_channel_Pi(state: SolverState, n: int, Pi: np.ndarray) -> None:
+    """Accumulate a factor-column permutation ``F ← F @ Pi.T`` on channel ``n``."""
+    K = int(Pi.shape[0])
+    N = len(state.O)
+    pis = _ensure_channel_Pi(state, N, K)
+    # Composition: apply previous map first, then Pi → F @ (Pi @ Pi_prev).T
+    pis[n] = Pi @ pis[n]
+
+
 def align_AOC_to_shared_T(
     state: SolverState,
     T_probes: List[np.ndarray],
@@ -65,6 +80,7 @@ def align_AOC_to_shared_T(
             Pi, probe, [state.A[n], state.O[n], state.C[n]],
         )
         state.A[n], state.O[n], state.C[n] = factors[0], factors[1], factors[2]
+        record_channel_Pi(state, n, Pi)
         T_aligned.append(T_n)
     return T_aligned, state
 
@@ -95,18 +111,28 @@ def align_AOC_by_T_probes(
             state, T_probes, shared, method=method,
         )
 
-    groups = [[state.A[n], state.O[n], state.C[n]] for n in range(len(state.O))]
-    T_aligned, groups = align_channels_by_transition(
-        T_probes,
-        groups,
-        method=method,
-        reference_channel=reference,
-        channel_weights=channel_weights,
-    )
-    N = len(groups)
-    state.A = [groups[n][0] for n in range(N)]
-    state.O = [groups[n][1] for n in range(N)]
-    state.C = [groups[n][2] for n in range(N)]
+    # Medoid / explicit reference: apply perms here so channel_Pi is recorded.
+    N = len(T_probes)
+    if reference == "medoid":
+        ref_idx = pick_medoid_transition_index(T_probes, method=method)
+    elif reference in ("first",):
+        ref_idx = 0
+    else:
+        ref_idx = int(reference)
+
+    T_ref = T_probes[ref_idx]
+    T_aligned: List[np.ndarray] = list(T_probes)
+    for n in range(N):
+        if n == ref_idx:
+            continue
+        Pi = transition_alignment_Pi(T_ref, T_probes[n], method=method)
+        T_aligned[n], factors = apply_permutation(
+            Pi, T_probes[n], [state.A[n], state.O[n], state.C[n]],
+        )
+        state.A[n], state.O[n], state.C[n] = factors[0], factors[1], factors[2]
+        record_channel_Pi(state, n, Pi)
+        if channel_weights is not None:
+            channel_weights[n] = Pi @ channel_weights[n]
     return T_aligned, state
 
 

@@ -18,10 +18,8 @@ from scipy.optimize import nnls
 from hmm_lib.core.hmm import _stationary
 from hmm_lib.core.jpt import unfold
 from hmm_lib.utils.math import (
-    khatri_rao,
     proj_col_simplex,
     proj_col_stochastic,
-    proj_simplex,
 )
 from hmm_lib.utils.cpd.ops import (
     DEFAULT_COUPLED_ALPHA,
@@ -64,7 +62,6 @@ class Structured_BCD_CPD:
         min_col_sum: float = 1e-8,
         momentum_beta: float = 0.0,
         alpha: float = DEFAULT_COUPLED_ALPHA,
-        use_nnls_O: bool = False,
         perm_method: str = "brute",
         align_signal: str = "T",
         store_jpt_recon_history: bool = True,
@@ -100,7 +97,6 @@ class Structured_BCD_CPD:
         self.min_col_sum = float(min_col_sum)
         self.momentum_beta = float(momentum_beta)
         self.alpha = float(alpha)
-        self.use_nnls_O = bool(use_nnls_O)
         self.perm_method = perm_method
         self.align_signal = align_signal
 
@@ -173,22 +169,8 @@ class Structured_BCD_CPD:
                 C_als = als_update(P3[n], A, B)
                 C = proj(alpha * C_als + (1.0 - alpha) * (B @ T))
 
-                # --- B: mode-2 block  min ||P2 - B (C ⊙ A)^T|| ---
-                if self.use_nnls_O:
-                    KR = khatri_rao(C, A)
-                    B_new = B.copy()
-                    for j in range(K):
-                        residual = P2[n].copy()
-                        for k in range(K):
-                            if k != j:
-                                residual -= np.outer(B_new[:, k], KR[:, k])
-                        col = KR[:, j]
-                        norm_k2 = max(float(col @ col), 1e-15)
-                        b_ls = (residual @ col) / norm_k2
-                        B_new[:, j] = proj_simplex(np.maximum(b_ls, 0.0))
-                    B = B_new
-                else:
-                    B = als_update(P2[n], C, A)
+                # --- B: mode-2 ALS  min ||P2 - B (A ⊙ C)^T|| ---
+                B = als_update(P2[n], A, C)
 
                 O[n] = revive(proj(B), D)
 
