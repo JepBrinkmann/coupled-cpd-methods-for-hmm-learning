@@ -11,6 +11,7 @@ env/
 # Regenerable / heavy under tests/output (JSON + figures ARE tracked)
 tests/output/data/jpt_cache/
 tests/output/data/**/*_fits/
+tests/output/data/overnight/
 tests/output/jpt_cache/
 tests/output/**/*_fits/
 tests/output/obsolete/
@@ -25,3 +26,6 @@ tests/output/obsolete/
 # Editor / OS
 .DS_Store
 *.swp
+
+# Overnight run logs
+tests/output/data/overnight/
