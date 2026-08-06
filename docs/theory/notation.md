@@ -178,4 +178,4 @@ C_{\mathrm{total}}=C(T)+C(O).
 Reported **after state-label alignment**, which is the caller’s job:
 `hmm_error` does not permute anything, so run `align_fit_result(result,
 true_hmm)` first. See [norms](../math/norms.md) and
-[permutation matching](../permutation_matching.md).
+[permutation matching](../solvers/permutation_matching.md).

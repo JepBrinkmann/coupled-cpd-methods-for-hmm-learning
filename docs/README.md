@@ -49,7 +49,7 @@ Usage pages are practical entry points.
    will not do it for you), then report relative Frobenius errors
    $C(T)$, $C(O)$, $`C_{\mathrm{total}}`$. See
    [norms](math/norms.md) and
-   [permutation matching](permutation_matching.md).
+   [permutation matching](solvers/permutation_matching.md).
 
 ---
 
@@ -62,6 +62,7 @@ Usage pages are practical entry points.
 | [Emission geometry](theory/emission_difficulty.md) | Means, $\sigma$, $\kappa$, noise, $\phi$ |
 | [JPT](theory/jpt.md) | Joint tensors, sampling floor, manifold denoising |
 | [CPD](theory/cpd.md) | Weighted CPD, Form 2, ALS bookkeeping |
+| [Briefing: CPD + cross-channel](theory/briefing_cpd_cross_channel.md) | Handoff doc: temporal CPD–HMM, same-time $D^N$/TT story, sync, BW exploits, moment catalogue |
 
 ## Math utilities
 
@@ -77,8 +78,9 @@ Usage pages are practical entry points.
 |------|----------|
 | [Overview](solvers/overview.md) | Fit × coupling mental model; when to use which |
 | [Combo taxonomy](solvers/combo_taxonomy.md) | Fit **1–3** × coupling **a–h**; layout; staged experiments |
-| [Fit blocks](solvers/fit_blocks.md) | Math for als / struct / extrap (+ experimental delayed / bcd / joint) |
+| [Fit blocks](solvers/fit_blocks.md) | Math for als / struct / extrap (+ experimental delayed / bcd / joint / sync) |
 | [Coupling blocks](solvers/coupling_blocks.md) | Math for soft / nnls / pinv / mirror / manifold / form2 / consensus / perm_joint |
+| [Channel weights](solvers/channel_weights.md) | Optional \(w_n\) for soft / stacked shared-\(T\) aggregation |
 | [Promising sweeps](solvers/promising_sweep_plan.md) | Axis coverage for `Uncoupled, 1a, 1b, 2c, 3c` |
 | [UncoupledCPD](solvers/uncoupled.md) | Independent CP-ALS (standalone) |
 | [CoupledCPD](solvers/coupled.md) | Legacy **1a** — als/soft (paper method) |
@@ -100,7 +102,7 @@ Usage pages are practical entry points.
 
 | Page | Contents |
 |------|----------|
-| [Permutation matching](permutation_matching.md) | Aligning state labels via $T$ |
+| [Permutation matching](solvers/permutation_matching.md) | Aligning state labels via $T$ |
 | [References](references.md) | Bibliography |
 
 Paper PDF:

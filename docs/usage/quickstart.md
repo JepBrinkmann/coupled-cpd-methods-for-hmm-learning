@@ -55,6 +55,6 @@ What each stage means mathematically:
 | `HMM.random` | [HMM](../theory/hmm.md), [emission geometry](../theory/emission_difficulty.md) |
 | `sample_hmm` / JPT | [JPT](../theory/jpt.md) |
 | Coupled combo | [combo taxonomy](../solvers/combo_taxonomy.md) |
-| Scoring | [norms](../math/norms.md), [permutation](../permutation_matching.md) |
+| Scoring | [norms](../math/norms.md), [permutation](../solvers/permutation_matching.md) |
 
 Next: [API map](api.md), [experiments](experiments.md).

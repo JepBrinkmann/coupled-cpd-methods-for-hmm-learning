@@ -95,7 +95,7 @@ happens to land on a permuted labelling.
 
 **Alignment for evaluation** (`align_fit_result`) is separate from
 **internal** cross-channel $T$-matching during coupled / BCD iteration.
-See [permutation matching](../permutation_matching.md).
+See [permutation matching](../solvers/permutation_matching.md).
 
 Typical reporting: median / IQR of $`C_{\mathrm{total}}`$ over random
 seeds at fixed $(K,D,N,m,\varepsilon,\mathrm{spread})$.

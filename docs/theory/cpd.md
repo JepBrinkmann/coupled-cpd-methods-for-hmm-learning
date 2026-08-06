@@ -328,4 +328,4 @@ ALS building blocks (unfolding, Khatri–Rao, normal equations):
 
 CP components (HMM states) are defined only up to permutation.
 Cross-channel alignment matches $T$ via $T\mapsto PTP^\top$. Details:
-[permutation matching](../permutation_matching.md).
+[permutation matching](../solvers/permutation_matching.md).

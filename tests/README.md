@@ -2,16 +2,20 @@
 
 ```
 tests/
-  common/          Shared sweep utilities (sweep_common.py)
-  sweeps/          Parameter sweeps + mini notebooks (nb_*.ipynb)
+  common/          Shared sweep / cache / checkpoint helpers
+  sweeps/          Parameter sweeps
   demos/           End-to-end demo (test_pipeline.py, demo_pipeline.ipynb)
-  analysis/        JPT / multi-seed studies + notebooks
+  smoke/           Fast combo / method smoke scripts
+  unit/            Small regression checks
+  analysis/        Studies, panel plots, notebooks helpers
+  overnight/       Batch runners + overnight.md
   output/
     data/
       sweeps/      JSON checkpoints + *_fits/ NPZs
       analysis/    analysis JSON / NPZ / logs
       overnight/   overnight run logs
       jpt_cache/   regenerable problem cache
+      demo_runs/   demo fit checkpoints
     plots/
       sweeps/      sweep_*.pdf (+ *_box.pdf)
       analysis/    analysis figures
@@ -101,7 +105,7 @@ solver, so legends stay readable without relying on colour alone).
 Cross-channel \(T\) alignment backends (`brute` / `hungarian` / `qap` /
 `spectral`), benchmarks, and the recommended **ε × observation-noise**
 protocol (high fixed \(m\ge 10^6\); not the same as ε×m) are documented in
-[`docs/permutation_matching.md`](../docs/permutation_matching.md).
+[`docs/solvers/permutation_matching.md`](../docs/solvers/permutation_matching.md).
 Default in code: brute for \(K\le 6\), qap for \(K\ge 7\).
 
 ```bash
@@ -175,7 +179,7 @@ python -m tests.analysis.jpt_vs_samples --D-values 10 30 50 --m-max 1000000 --n-
 
 Writes `tests/output/plots/analysis/jpt_vs_samples.png`.  Same clean-\(O\)
 protocol as `tests/sweeps/sweep_noise.py` (regression:
-`tests/test_clean_O_protocol.py`).
+`tests/unit/test_clean_O_protocol.py`).
 
 Walkthrough notebook (HMM data + samples + gallery + recovery)::
 
@@ -217,18 +221,18 @@ Direct paths and `python -m ...` both work via `tests/_bootstrap.py`.
 ## Overnight batch (~12–18 hours full at m=1e6 / 10 runs; ~half per phase)
 
 **Runbook (start / stop / resume / memory cap):**
-[`tests/overnight.md`](overnight.md) — prefer systemd with `MemoryMax≈7G`
+[`tests/overnight/overnight.md`](overnight/overnight.md) — prefer systemd with `MemoryMax≈7G`
 (half of ~14 GiB) so the desktop stays usable.
 
 ```bash
-bash tests/run_overnight.sh --list
-bash tests/run_overnight.sh --phase 1          # today
-bash tests/run_overnight.sh --phase 2          # tomorrow
+bash tests/overnight/run_overnight.sh --list
+bash tests/overnight/run_overnight.sh --phase 1          # today
+bash tests/overnight/run_overnight.sh --phase 2          # tomorrow
 # or detached (no RAM cap — see overnight.md for systemd):
-nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
+nohup bash tests/overnight/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
 ```
 
-Runs large-run sweep recipes (see `tests/run_overnight.sh`):
+Runs large-run sweep recipes (see `tests/overnight/run_overnight.sh`):
 
 - **phase 1:** states, emissions, epsilon, emission_spread, noise, lambda_T
 - **phase 2:** samples, channels, hard_variants, spread_lambda,

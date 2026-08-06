@@ -98,7 +98,7 @@ T^{(n)}
 ### 3. Align permutations
 
 Match each $T^{(n)}$ to a reference labelling
-([permutation matching](../permutation_matching.md)); permute $O^{(n)}$
+([permutation matching](permutation_matching.md)); permute $O^{(n)}$
 (and factors) to follow. The default reference is the **previous shared
 $T$** (`align_reference="prev_T"`), not channel 0.
 

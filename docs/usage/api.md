@@ -156,7 +156,7 @@ Theory: [projections](../math/projections.md), [tensor ops](../math/tensor_ops.m
 | `reconcile_uncoupled_channels` | Post-hoc Uncoupled merge |
 | `TRANSITION_PERM_METHODS` | `brute`, `hungarian`, `qap`, `spectral` |
 
-See [permutation matching](../permutation_matching.md).
+See [permutation matching](../solvers/permutation_matching.md).
 
 ### Bounds & plotting
 

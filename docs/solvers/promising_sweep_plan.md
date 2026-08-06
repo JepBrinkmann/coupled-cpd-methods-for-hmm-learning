@@ -53,7 +53,7 @@ choice almost entirely.
 **Multi-regime stability screen.** Before locking overnight spares, run
 
 ```bash
-python tests/smoke_combo_stability.py --runs 3 --max-iter 500
+python tests/smoke/smoke_combo_stability.py --runs 3 --max-iter 500
 ```
 
 → `tests/output/data/analysis/combo_stability_{tables.txt,json}`. Ranks

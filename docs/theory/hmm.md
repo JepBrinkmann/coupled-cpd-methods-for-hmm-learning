@@ -186,7 +186,7 @@ $`(PTP^\top)(P\pi)=PT\pi=P\pi`$.
 
 Evaluation therefore **aligns** estimates to ground truth before
 reporting errors
-([permutation matching](../permutation_matching.md),
+([permutation matching](../solvers/permutation_matching.md),
 [norms](../math/norms.md)).
 
 ---

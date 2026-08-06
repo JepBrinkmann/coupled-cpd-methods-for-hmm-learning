@@ -18,7 +18,7 @@ Plots
     ``K>6``): match-to-brute rate (K≤6) and mean residual cost.
   * **Accuracy + time vs K** at fixed ε and noise (brute omitted for K>6).
 
-See ``docs/permutation_matching.md``.  ε×noise ≠ ε×m — keep ``m`` high.
+See ``docs/solvers/permutation_matching.md``.  ε×noise ≠ ε×m — keep ``m`` high.
 
 Usage::
 

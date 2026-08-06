@@ -10,7 +10,7 @@ notebooks/
   TODO.md                 Missing experiment stories
 ```
 
-Heavy fits: `tests/sweeps/`, `tests/demos/`, `tests/run_overnight.sh`.
+Heavy fits: `tests/sweeps/`, `tests/demos/`, `tests/overnight/run_overnight.sh`.
 Notebooks prefer cached JSON / PNG (`RUN_MINI = False` by default).
 
 ## Pipeline (read in order)

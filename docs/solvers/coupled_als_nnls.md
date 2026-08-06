@@ -74,7 +74,7 @@ w=\frac{\lambda_T}{1+\lambda_T}.
 ```
 
 Channels are permutation-aligned before the stacked solve
-([permutation matching](../permutation_matching.md)).
+([permutation matching](permutation_matching.md)).
 
 ### $\rho$ does nothing here
 

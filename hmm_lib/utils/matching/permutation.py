@@ -4,7 +4,7 @@ hmm_lib.utils.matching.permutation
 Utilities for resolving permutation ambiguity in CPD factor matrices.
 
 Full algorithm notes, benchmarks, and recommended sweeps:
-``docs/permutation_matching.md``.
+``docs/solvers/permutation_matching.md``.
 
 CPD is unique only up to permutation of rank-1 components.  Which signal
 to use depends on context:
@@ -450,6 +450,12 @@ def perm_to_matrix(perm: np.ndarray) -> np.ndarray:
     relabelling.
     """
     return np.eye(len(perm), dtype=float)[perm]
+
+
+def is_identity_perm(Pi: np.ndarray, *, atol: float = 1e-12) -> bool:
+    """True when ``Pi`` is (numerically) the ``K×K`` identity."""
+    K = int(Pi.shape[0])
+    return Pi.shape == (K, K) and bool(np.allclose(Pi, np.eye(K), atol=atol))
 
 
 def apply_perm_to_params(

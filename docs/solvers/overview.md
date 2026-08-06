@@ -139,15 +139,16 @@ make_named_solver("bcd+stacked_pinv", K=4).fit(jpts)   # experimental
 | Form 2 | $A,O,C$ ↔ $(O,T,\pi)$ | [CPD](../theory/cpd.md) |
 | ALS update | mode-$n$ least squares | [tensor ops](../math/tensor_ops.md) |
 | $\psi$ | column-stochastic projection | [projections](../math/projections.md) |
-| $T$-matching | align via $T\mapsto PTP^\top$ | [permutation](../permutation_matching.md) |
+| $T$-matching | align via $T\mapsto PTP^\top$ | [permutation](permutation_matching.md) |
 | $\alpha$-blend | soft ALS vs structure | [fit 1](fit_blocks.md) / [1a](coupled.md) |
 | Stacked $C\approx OT$ | joint $T$ least squares | [coupling b–d](coupling_blocks.md) |
 
 Common hyperparameters: $\alpha$ (fits), $\rho$ (couplings **a**/**g**
 only), $\lambda_T$, `momentum_beta` (fit **3** *and* coupling **b**),
-`align_reference`. See [notation](../theory/notation.md). Two fields on
-`SolverParams` are legacy-only and do nothing in the composable driver:
-`align_freq` and `channel_weights`.
+`align_reference`. See [notation](../theory/notation.md).
+`align_freq` is accepted by `make_solver` but unused by composable
+couplings (legacy BCD only). `use_channel_weights` (default off) down-weights
+high-overlap channels in soft / stacked $T$ updates.
 
 ---
 

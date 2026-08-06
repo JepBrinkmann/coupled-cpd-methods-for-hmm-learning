@@ -130,7 +130,7 @@ plus anchors used by the rest of these docs. Cite as
     matching,” *PLOS ONE*, vol. 10, no. 4, e0121002, 2015. (The FAQ
     algorithm behind `scipy.optimize.quadratic_assignment(method="faq")`,
     used by the `qap` transition-matching backend; see
-    [permutation matching](permutation_matching.md).)
+    [permutation matching](solvers/permutation_matching.md).)
 
 19. <a id="ref-umeyama1988"></a>
     S. Umeyama, “An eigendecomposition approach to weighted graph

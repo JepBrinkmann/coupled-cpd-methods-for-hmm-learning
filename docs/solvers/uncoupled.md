@@ -85,7 +85,7 @@ T^{(n)}\leftarrow\psi\bigl(\mathrm{pinv}(B^{(n)})\,C^{(n)}\bigr),\qquad
 `reconcile_uncoupled_channels` then aligns state permutations across
 channels (via $T$-matching, reference channel $0$) and averages the
 aligned $T^{(n)}$ into one shared $\hat T$
-([permutation matching](../permutation_matching.md)).
+([permutation matching](permutation_matching.md)).
 
 ### $\pi$: the one real difference from the coupled solvers
 
