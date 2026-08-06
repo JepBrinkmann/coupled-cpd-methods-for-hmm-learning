@@ -11,6 +11,12 @@ Usage:
     python tests/demos/test_pipeline.py --emission-spread 1.0 --hard-lambda-T 0.1
     python tests/demos/test_pipeline.py --save --hard-warm-start
 
+Reuses ``tests/output/data/jpt_cache`` when ``(K,D,N,m,ε,spread,seed)`` match
+(same as sweeps): temporal JPTs + sequences, plus a same-time ``M`` sidecar.
+Fit checkpoints land under ``tests/output/data/demo_runs``; pass ``--resume``
+after a crash to skip completed solvers. Prefer leaving the JPT cache on
+(default); ``--no-jpt-cache`` disables problem reuse.
+
 Plot windows use QtAgg (via PyQt6). Install dependencies with pip install -r requirements.txt.
 If no GUI backend is available, plots are saved to tests/output/plots/demos/ and opened with
 your system's image viewer.
@@ -19,6 +25,7 @@ your system's image viewer.
 import subprocess
 import sys
 import os
+import time
 import runpy
 
 runpy.run_path(os.path.join(os.path.dirname(__file__), "..", "_bootstrap.py"))
@@ -97,9 +104,8 @@ if __name__ == "__main__":
 import numpy as np
 import matplotlib.pyplot as plt
 
-from hmm_lib import HMM, sample_hmm, JPTBuilder
-from hmm_lib.core.hmm import sample_hmm_fast
-from hmm_lib.solvers import UncoupledCPD, BaumWelch
+from hmm_lib.core.jpt import JPTBuilder, same_time_budget
+from hmm_lib.solvers import UncoupledCPD, BaumWelch, STDecode
 from hmm_lib.solvers.coupled.naming import method_legend
 from hmm_lib.solvers.coupled.registry import make_named_solver
 from hmm_lib.utils import (
@@ -114,6 +120,7 @@ from hmm_lib.utils import (
     summary_stats,
 )
 from hmm_lib.utils.matching.permutation import align_fit_result
+from hmm_lib.utils.metrics import FitResult
 from hmm_lib.utils.plot.figures import (
     plot_hmm,
     plot_hmm_comparison,
@@ -131,6 +138,24 @@ from hmm_lib.utils.jpt.hmm_jpt import (
     max_jpt_recon_discrepancy,
     normalized_jpt_mismatch,
     reconstruct_jpt_from_OTpi,
+)
+from tests.common.demo_checkpoint import (
+    demo_run_dir,
+    load_completed_fits,
+    save_fit_result,
+    write_run_meta,
+)
+from tests.common.jpt_cache import (
+    cache_has_problem,
+    cache_has_same_time,
+    load_same_time,
+    same_time_cache_path,
+    save_same_time,
+)
+from tests.common.sweep_common import (
+    add_jpt_cache_cli_args,
+    jpt_cache_kwargs_from_args,
+    make_problem,
 )
 
 
@@ -157,6 +182,15 @@ def _convergence_histories(results):
         name: res.T_delta_history
         for name, res in results.items()
         if not _is_bw(name) and res.T_delta_history
+    }
+
+
+def _perm_count_histories(results):
+    """Non-identity channel permutations per iteration (coupled solvers only)."""
+    return {
+        name: res.perm_count_history
+        for name, res in results.items()
+        if not _is_bw(name) and res.perm_count_history
     }
 
 
@@ -245,8 +279,10 @@ def _build_eval_results(results_fit, hmm):
     }
 
 
-# Demo CP panel: Uncoupled + legacy Coupled baseline + strong mild picks.
-_PIPELINE_CP_METHODS = ("Uncoupled", "1a", "1b", "2c", "3c")
+# Demo CP panel: Uncoupled + taxonomy 1–4 picks (+ ST_decode + BW separately).
+_PIPELINE_CP_METHODS = ("Uncoupled", "1a", "1b", "2c", "3c", "4b")
+_SYNC_METHOD = "4b"
+_ST_DECODE_METHOD = "ST_decode"
 
 
 def run_demo(
@@ -266,12 +302,17 @@ def run_demo(
     hard_lambda_T=0.0,
     hard_warm_start=False,
     perm_method=None,
+    use_cache: bool = True,
+    force_regenerate: bool = False,
+    cache_dir=None,
+    resume: bool = False,
+    fresh: bool = False,
+    runs_dir=None,
 ):
     global _MATPLOTLIB_BACKEND
     if show_plots and _MATPLOTLIB_BACKEND is None:
         _MATPLOTLIB_BACKEND = _configure_matplotlib(True)
 
-    rng = np.random.default_rng(seed)
     backend = (plt.get_backend() or "").lower()
     use_viewer_fallback = show_plots and "agg" in backend
     if use_viewer_fallback and not save_plots:
@@ -289,13 +330,55 @@ def run_demo(
         )
     show = False  # defer display until all figures are built
 
-    # ------------------------------------------------------------------
-    header("1. Generate random HMM")
-    # ------------------------------------------------------------------
-    hmm = HMM.random(
-        K=K, D=D, N=N, epsilon=epsilon,
-        emission_spread=emission_spread, rng=rng,
+    cache_kw = dict(
+        use_cache=use_cache,
+        force_regenerate=force_regenerate,
+        cache_dir=cache_dir,
     )
+    cache_hit = (
+        use_cache
+        and not force_regenerate
+        and cache_has_problem(
+            K=K, D=D, N=N, m=m,
+            epsilon=epsilon, emission_spread=emission_spread, seed=seed,
+            cache_dir=cache_dir, require_data=True,
+        )
+    )
+    run_dir = demo_run_dir(
+        K=K, D=D, N=N, m=m, epsilon=epsilon,
+        emission_spread=emission_spread, seed=seed, runs_dir=runs_dir,
+    )
+    if fresh and run_dir.is_dir():
+        import shutil
+        shutil.rmtree(run_dir)
+        print(f"  Cleared demo checkpoints under {run_dir}")
+
+    results_fit = {}
+
+    def _checkpoint(name: str, result: FitResult) -> None:
+        results_fit[name] = result
+        save_fit_result(run_dir, name, result)
+
+    # ------------------------------------------------------------------
+    header("1. Load problem (HMM + empirical JPTs)")
+    # ------------------------------------------------------------------
+    if cache_hit:
+        print("  JPT cache hit — reusing stored HMM, sequences, and JPTs")
+    elif use_cache:
+        print("  JPT cache miss — generating problem (will write cache)")
+    else:
+        print("  JPT cache disabled — generating problem "
+              "(not recommended; disables resume of sampling)")
+
+    t0 = time.perf_counter()
+    hmm, jpts, data, jpt_elapsed_s = make_problem(
+        K=K, D=D, N=N, m=m,
+        epsilon=epsilon, emission_spread=emission_spread, seed=seed,
+        store_data=True,
+        **cache_kw,
+    )
+    problem_elapsed_s = time.perf_counter() - t0
+    print(f"  Ready in {problem_elapsed_s:.1f}s (JPT build: {jpt_elapsed_s:.2f}s)")
     print(hmm)
     print(f"  pi           : {np.array2string(hmm.pi, precision=3, floatmode='fixed')}")
     print(f"  Spectral gap : {spectral_gap(hmm.T):.4f}")
@@ -304,18 +387,6 @@ def run_demo(
 
     stats = summary_stats(hmm)
     print(f"  Emission overlap (mean): {stats['emission_overlap_mean']:.4f}")
-
-    # ------------------------------------------------------------------
-    header("2. Sample data and build JPTs")
-    # ------------------------------------------------------------------
-    if m >= 100_000:
-        data = sample_hmm_fast(hmm, m=m, rng=rng)
-    else:
-        data = sample_hmm(hmm, m=m, rng=rng)
-    print(f"  Sampled {m} observations per channel")
-
-    jpts = JPTBuilder.empirical_set(data, D=D).arrays()
-    print(f"  Built {N} JPTs, each shape {jpts[0].shape}")
 
     jpts_true = [hmm.true_jpt(n) for n in range(N)]
 
@@ -337,28 +408,63 @@ def run_demo(
 
     m_req = required_samples(D, hmm.T, target_error=abs_err * 0.1)
     print(f"\n  Samples needed to reduce abs error by 10x: ~{m_req:.2e}")
+    print(f"  {N} empirical JPTs, each shape {jpts[0].shape}; "
+          f"{m:,} observations per channel")
+
+    write_run_meta(run_dir, {
+        "K": K, "D": D, "N": N, "m": m,
+        "epsilon": epsilon, "emission_spread": emission_spread, "seed": seed,
+        "bw_mode": bw_mode, "bw_backend": bw_backend, "bw_max_iter": bw_max_iter,
+        "m_baum_welch": m_baum_welch, "m_bw_multistream": m_bw_multistream,
+        "hard_lambda_T": hard_lambda_T, "hard_warm_start": hard_warm_start,
+        "perm_method": perm_method,
+        "problem_elapsed_s": problem_elapsed_s,
+        "jpt_elapsed_s": jpt_elapsed_s,
+    })
 
     # ------------------------------------------------------------------
-    header("3. Fit all solvers")
+    header("2. Fit all solvers")
     # ------------------------------------------------------------------
-    results_fit = {}
+    if resume:
+        results_fit = load_completed_fits(run_dir)
+        if results_fit:
+            print(
+                f"  Resume: {len(results_fit)} checkpoint(s) — "
+                + ", ".join(results_fit.keys())
+            )
+        else:
+            print(f"  Resume: no fit checkpoints under {run_dir}")
     if perm_method is None:
         perm_method = "brute" if K <= 6 else "qap"
 
-    print("\n  [Uncoupled]")
-    r_u = UncoupledCPD(
-        K=K, max_iter=500, rng=np.random.default_rng(seed),
-        perm_method=perm_method, store_jpt_recon_history=True,
-    ).fit(jpts)
-    results_fit["Uncoupled"] = r_u
-    print(f"    Time: {r_u.elapsed_s:.2f}s, iters: {r_u.n_iter}  "
-          f"(T = mean of T-aligned per-channel estimates)")
+    if "Uncoupled" in results_fit:
+        print("\n  [Uncoupled] (checkpoint)")
+        print(f"    Time: {results_fit['Uncoupled'].elapsed_s:.2f}s, "
+              f"iters: {results_fit['Uncoupled'].n_iter}")
+    else:
+        print("\n  [Uncoupled]")
+        r_u = UncoupledCPD(
+            K=K, max_iter=500, rng=np.random.default_rng(seed),
+            perm_method=perm_method, store_jpt_recon_history=True,
+        ).fit(jpts)
+        _checkpoint("Uncoupled", r_u)
+        print(f"    Time: {r_u.elapsed_s:.2f}s, iters: {r_u.n_iter}  "
+              f"(T = mean of T-aligned per-channel estimates)")
 
-    # Coupled taxonomy panel: 1a = legacy Coupled baseline; 1b/2c/3c = strong.
-    coupled_ids = [m for m in _PIPELINE_CP_METHODS if m != "Uncoupled"]
-    warm = None
+    # Coupled taxonomy panel: 1a baseline; 1b/2c/3c/4b = strong mild picks.
+    # 4b = sync_cpd+stacked_nnls (needs cross_pairs).
+    coupled_ids = [mid for mid in _PIPELINE_CP_METHODS if mid != "Uncoupled"]
+    warm = results_fit.get("1a")
+    cross_pairs = None
     for mid in coupled_ids:
         label = method_legend(mid)
+        if mid in results_fit:
+            r = results_fit[mid]
+            print(f"\n  [{label}] (checkpoint)")
+            print(f"    Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}")
+            if mid == "1a":
+                warm = r
+            continue
         print(f"\n  [{label}]")
         kw = dict(
             K=K,
@@ -373,21 +479,84 @@ def run_demo(
         if mid == "1a":
             # Soft baseline: keep make_named_solver rho default (0.85).
             pass
-        if hard_warm_start and mid != "1a" and warm is not None:
+        needs_pairs = mid == _SYNC_METHOD or mid.startswith("4")
+        if needs_pairs:
+            if cross_pairs is None:
+                cross_pairs = JPTBuilder.cross_channel_pairs(data, D=D).M
+        if hard_warm_start and mid not in ("1a",) and not needs_pairs and warm is not None:
             kw["warm_start"] = warm
-        r = make_named_solver(mid, **kw).fit(jpts)
-        results_fit[mid] = r
+        solver = make_named_solver(mid, **kw)
+        if needs_pairs:
+            r = solver.fit(jpts, cross_pairs=cross_pairs)
+        else:
+            r = solver.fit(jpts)
+        _checkpoint(mid, r)
         if mid == "1a":
             warm = r
         note = []
         if mid == "1a":
             note.append("legacy Coupled baseline")
-        if hard_warm_start and mid != "1a":
+        if needs_pairs:
+            note.append("pairwise sync on O; cross_pairs")
+            if r.sync_apply_history:
+                frac = float(np.mean(r.sync_apply_history))
+                note.append(f"sync applied {100 * frac:.0f}% of iters")
+        if hard_warm_start and mid not in ("1a",) and not needs_pairs:
             note.append("1a warm-start")
         if hard_lambda_T and mid in ("1b", "2c"):
             note.append(f"lambda_T={hard_lambda_T}")
         note_s = f"  ({', '.join(note)})" if note else ""
         print(f"    Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}{note_s}")
+
+    # Same-time order-N CPD on M + consensus MAP decode → T
+    print(f"\n  [{_ST_DECODE_METHOD}]")
+    # Pipeline defaults can hit D^N ~ 30^5 ≈ 24M (~194 MB); allow that once.
+    st_max_entries = max(2_000_000, min(40_000_000, int(D**N) + 1))
+    st_budget = same_time_budget(D, N, K, max_entries=st_max_entries)
+    if _ST_DECODE_METHOD in results_fit:
+        r = results_fit[_ST_DECODE_METHOD]
+        print(f"    (checkpoint) Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}")
+    elif not st_budget.ok:
+        print(f"    Skipped — {st_budget}")
+    else:
+        st_path = same_time_cache_path(
+            K=K, D=D, N=N, m=m, epsilon=epsilon,
+            emission_spread=emission_spread, seed=seed, cache_dir=cache_dir,
+        )
+        M = None
+        if (
+            use_cache
+            and not force_regenerate
+            and cache_has_same_time(
+                K=K, D=D, N=N, m=m, epsilon=epsilon,
+                emission_spread=emission_spread, seed=seed, cache_dir=cache_dir,
+            )
+        ):
+            print(f"    Same-time cache hit — {st_path.name}")
+            M = load_same_time(st_path)
+        solver_st = STDecode(
+            K=K,
+            max_iter=80,
+            n_inits=4,
+            max_entries=st_max_entries,
+            return_states=False,
+            rng=np.random.default_rng(seed),
+        )
+        r_st = solver_st.fit(data, D=D, M=M)
+        if use_cache and M is None and solver_st.M_ is not None:
+            save_same_time(
+                st_path, solver_st.M_,
+                K=K, D=D, N=N, m=m, epsilon=epsilon,
+                emission_spread=emission_spread, seed=seed,
+            )
+            print(f"    Same-time cache write — {st_path.name}")
+        _checkpoint(_ST_DECODE_METHOD, r_st)
+        print(
+            f"    Time: {r_st.elapsed_s:.2f}s, CPD iters: {r_st.n_iter}  "
+            f"(D^N={st_budget.n_entries:,}, {st_budget.bytes_f64/1e6:.0f} MB; "
+            f"same-time CP + consensus decode→T; "
+            f"rec={solver_st.rec_error_:.3e}; ties={solver_st.n_tied_})"
+        )
 
     print("\n  [BaumWelch]")
     if m_baum_welch is not None and m_baum_welch <= 0:
@@ -407,6 +576,11 @@ def run_demo(
                 "independent": "BW_independent",
                 "joint": "BW_joint",
             }[mode]
+            if label in results_fit:
+                r = results_fit[label]
+                print(f"\n  [{label}] (checkpoint)")
+                print(f"    Time: {r.elapsed_s:.2f}s, iters: {r.n_iter}")
+                continue
             m_bw = m_bw_multi if mode == "multistream" else m_bw_indep
             print(f"\n  [{label}]")
             if m_bw < m:
@@ -424,7 +598,7 @@ def run_demo(
             r_bw = solver_bw.fit(
                 data, D=D, max_samples=m_bw if m_bw < m else None,
             )
-            results_fit[label] = r_bw
+            _checkpoint(label, r_bw)
             backend_note = (
                 f"backend={bw_backend}"
                 if mode != "multistream" else "backend=numpy"
@@ -439,16 +613,16 @@ def run_demo(
     results = _build_eval_results(results_fit, hmm)
 
     # ------------------------------------------------------------------
-    header("4. Error comparison")
+    header("3. Error comparison")
     # ------------------------------------------------------------------
     jpt_floor = normalized_jpt_mismatch(jpts_true, jpts)
     error_dicts = {}
     print(f"\n  Sampling floor ||(m)P - ∞P|| / ||∞P||: {jpt_floor:.4f}")
     print(
-        f"\n  {'Method':<18} {'C(T,T_hat)':<12} {'C(O,O_hat)':<12} {'Total':<10} "
+        f"\n  {'Method':<26} {'C(T,T_hat)':<12} {'C(O,O_hat)':<12} {'Total':<10} "
         f"{'JPT_emp':<10} {'JPT_true':<10} {'OTpi=CPD':<10}"
     )
-    print("  " + "-" * 82)
+    print("  " + "-" * 90)
     for name, res in results.items():
         err = hmm_error(hmm, res)
         jpts_rec = _reconstruct_jpts_from_fit(name, res)
@@ -462,12 +636,12 @@ def run_demo(
             "otpi_cpd": otpi_cpd,
         }
         print(
-            f"  {name:<18} {err['T']:<12.4f} {err['O']:<12.4f} {err['total']:<10.4f} "
+            f"  {name:<26} {err['T']:<12.4f} {err['O']:<12.4f} {err['total']:<10.4f} "
             f"{jpt_emp:<10.4f} {jpt_true:<10.4f} {otpi_cpd:<10.2e}"
         )
 
     # ------------------------------------------------------------------
-    header("5. Bounds summary")
+    header("4. Bounds summary")
     # ------------------------------------------------------------------
     for target_err in [1e-2, 1e-3, 5e-4]:
         m_exp = required_samples(D, hmm.T, target_err, method="expected")
@@ -476,7 +650,7 @@ def run_demo(
               f"m_expected >= {m_exp:.1e},  m_highprob >= {m_hp:.1e}")
 
     # ------------------------------------------------------------------
-    header("6. Visualisations")
+    header("5. Visualisations")
     # ------------------------------------------------------------------
     times = {name: res.elapsed_s for name, res in results.items()}
     best_name, best_res = min(
@@ -514,6 +688,18 @@ def run_demo(
             title="HMM Parameter Convergence (transition matrix)",
             show=show,
             save_path=_plot_path(plot_dir, "05_convergence.png") if save_plots else None,
+        )
+
+    perm_histories = _perm_count_histories(results_fit)
+    if perm_histories:
+        plot_convergence_multi(
+            perm_histories,
+            ylabel="Channels permuted",
+            log_y=False,
+            log_x=True,
+            title="Cross-Channel Permutation Matching per Iteration",
+            show=show,
+            save_path=_plot_path(plot_dir, "05c_permutation_counts.png") if save_plots else None,
         )
 
     jpt_histories_emp = _normalized_jpt_loss_histories(results_fit, jpts)
@@ -636,6 +822,16 @@ def _parse_cli_args() -> "argparse.Namespace":
                    dest="perm_method",
                    help="Internal cross-channel permutation search "
                         "(default: brute for K<=6, qap otherwise).")
+    p.add_argument(
+        "--resume", action="store_true",
+        help="Skip solvers already checkpointed under "
+             "tests/output/data/demo_runs (crash-safe).",
+    )
+    p.add_argument(
+        "--fresh", action="store_true",
+        help="Delete demo fit checkpoints for this problem key before running.",
+    )
+    add_jpt_cache_cli_args(p)
     return p.parse_args()
 
 
@@ -653,4 +849,7 @@ if __name__ == "__main__":
         hard_lambda_T=cli.hard_lambda_T,
         hard_warm_start=cli.hard_warm_start,
         perm_method=cli.perm_method,
+        resume=cli.resume,
+        fresh=cli.fresh,
+        **jpt_cache_kwargs_from_args(cli),
     )

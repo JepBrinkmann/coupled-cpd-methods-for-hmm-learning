@@ -384,7 +384,8 @@ def add_jpt_cache_cli_args(parser: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--no-jpt-cache",
         action="store_true",
-        help="Disable JPT disk cache entirely (neither read nor write).",
+        help="Disable JPT disk cache entirely (neither read nor write). "
+             "Not recommended for long demos — sampling cannot be resumed.",
     )
     g.add_argument(
         "--jpt-cache-dir",
