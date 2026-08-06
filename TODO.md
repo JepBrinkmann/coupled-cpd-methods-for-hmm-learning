@@ -3,9 +3,9 @@
 Living checklist for methods, experiments, engineering, and docs.
 Check items off as they land; keep bullets short and actionable.
 
-**Current default panel:** `Uncoupled`, **`1a`**, **`1b`**, **`2c`**, **`3c`**
-(+ optional `BW_multistream`). Legacy Coupled = **`1a`** (always kept as
-coupled baseline). Taxonomy: [`docs/solvers/combo_taxonomy.md`](docs/solvers/combo_taxonomy.md).
+**Current default panel:** `Uncoupled`, **`1a`**, **`1b`**, **`2c`**, **`3c`**,
+**`4b`** (+ optional `BW_multistream`). Legacy Coupled = **`1a`**.
+Taxonomy: [`docs/solvers/combo_taxonomy.md`](docs/solvers/combo_taxonomy.md).
 
 ---
 
@@ -15,7 +15,8 @@ coupled baseline). Taxonomy: [`docs/solvers/combo_taxonomy.md`](docs/solvers/com
 - [x] Coupling **g** (`probe_consensus`); fit **3** (extrap) (`cpd_als_extrap`)
 - [x] Default `align_reference="prev_T"` (match probes to previous shared $T$)
 - [x] Promising panel wired in sweeps / demo (`1a` always injected)
-- [x] Demo pipeline → Uncoupled, 1a, 1b, 2c, 3c (+ BW)
+- [x] Demo pipeline → Uncoupled, 1a, 1b, 2c, 3c, **4b** (+ BW)
+- [x] Fit **4** `sync_cpd` promoted (pairwise same-time sync on $O$)
 - [x] Plot styles: per-method colour / marker / **linestyle**; taxonomy legends
 - [x] JPT notation: $^{(m)}\underline{\mathbf{P}}$, $^{\infty}\underline{\mathbf{P}}$,
       $\widehat{\underline{\mathbf{P}}}$ + manifold denoising theory/notebook
@@ -28,10 +29,33 @@ coupled baseline). Taxonomy: [`docs/solvers/combo_taxonomy.md`](docs/solvers/com
 Overlapping emissions (low `emission_spread`, additive observation noise)
 remain the main failure wall. Ideas still open:
 
-- [ ] **Channel weights \(w_n\)** — down-weight high-overlap / high-residual
-      channels in stacked couplings (**b–d**) and soft average (**a**)
-      (separability: column TV/Hellinger, \(\sigma_{\min}(O^{(n)})\), or
-      per-channel JPT residual). Natural for **1a/1b/3\*/4\*/6\***.
+- [ ] **Channel weights \(w_n\)** — implemented; mild panel mixed / fragile
+      (especially extrap). Keep default **off**. Only revisit under
+      heterogeneous channel quality / noise. Docs:
+      [`channel_weights.md`](docs/solvers/channel_weights.md).
+- [ ] **Cross-channel lag-1 joints** — empirical
+      \(P(Y_t^{(n)}, Y_{t+1}^{(n')})\) (mixes \(O^{(n)}, T, O^{(n')}\)).
+      Closest moment-side analog of BW soft transition counts across
+      channels. Fit-block or coupling target for hard \(T\) / low gap.
+      Higher priority than same-time triplets.
+- [ ] **Same-time cross-channel triplets** *(lower priority)* —
+      \(P(Y_t^{(n)}, Y_t^{(n')}, Y_t^{(n'')})
+      =\sum_k\pi_k O^{(n)}_{ak}O^{(n')}_{bk}O^{(n'')}_{ck}\).
+      Stronger product-\(O\) ID than pairwise sync; \(D^3\) per channel
+      triple. Extend sync-style blend after lags are sketched.
+- [ ] **Same-time \(D^N\) / TT / two-part estimator** *(theory + small dense probe)* —
+      joint $M$ for aligned $\{O^{(n)}\}$ (no dense $D^N$ at scale) + long-horizon
+      $T$. Briefing Ch. 5–10:
+      [`docs/theory/briefing_cpd_cross_channel.md`](docs/theory/briefing_cpd_cross_channel.md).
+      Small dense probe: `tests/smoke/smoke_same_time_cpd.py` (+ `same_time_budget`
+      cancel when $D^N$ too large).
+- [ ] **`STDecode` under hard regimes** — same-time CPD on $M$ + consensus
+      MAP decode→$T$ (:class:`~hmm_lib.solvers.st_decode.STDecode`, standard
+      ``FitResult``). Likely wins when emissions overlap / noise hurts
+      temporal JPTs, but slower and needs more samples (dense $D^N$ + long
+      path). Demo has it on mild $m{=}10^8$; sweep low `emission_spread` /
+      noise vs Uncoupled/`4b`/BW before promoting. Smokes:
+      `smoke_same_time_cpd`, `smoke_decode_count_T`.
 - [ ] **Adaptive / swept \(\alpha\) (and \(\rho\))** on fit **1** / **4** —
       default \(\alpha=0.95\) is too ALS-heavy in hard regimes; schedule from
       an overlap diagnostic. Main sweeps freeze these today.
@@ -41,15 +65,14 @@ remain the main failure wall. Ideas still open:
       hybrid uses product-emission likelihood without full FB on all \(m\).
 - [ ] **Identifiability diagnostics** — flag near-collinear emission columns;
       optional state merge / \(\hat K\) reduction.
-- [ ] **Cross-channel moments** — synchronized multi-channel short windows
-      or pairwise joints (same reason multistream BW beats univariate).
+- [x] **Cross-channel pairs + sync** — pairwise same-time joints + fit **4**.
 - [ ] **Noise handling (honest)** — no free lunch recovering clean \(O\)
       without a noise model. Keep sharpening / denoise as ablations
       (`jpt_noise_recovery`, `pre_post_processing`); prefer modelling noise
       or BW when sensor noise is real.
 - [ ] Stress tests: **heterogeneous channel quality** (some clean, some junk).
 - [ ] Screen remaining mild-strong cells not yet on the axis panel
-      (**1c–1f**, **4d/4f**, **6a/6b**, **g** couplings) via
+      (**1c–1f**, **4\***, **g** couplings) via
       `sweep_combo_hard` → promote winners ([promising plan](docs/solvers/promising_sweep_plan.md)).
 
 ---
@@ -92,7 +115,8 @@ hard variants / \(\lambda_T\) / permutation / Pareto notebooks).
 
 ## Library / engineering
 
-- [ ] Implement channel-weighted losses / \(T\) aggregation (API + tests).
+- [x] Implement channel-weighted losses / \(T\) aggregation (API + tests).
+      Bool `use_channel_weights`; soft + stacked couplings.
 - [ ] Expose / document JPT Dirichlet smoothing in sweep CLI if useful.
 - [ ] Init / `n_init` story for BW and CPD (multi-start in hard regimes).
 - [ ] Keep permutation backends documented; QAP defaults for \(K\ge 7\).
