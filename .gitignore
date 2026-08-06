@@ -29,3 +29,7 @@ tests/output/obsolete/
 
 # Overnight run logs
 tests/output/data/overnight/
+
+tests/output/data/demo_runs/
+tests/output/logs/
+tests/output/data/analysis/*.log
