@@ -11,6 +11,8 @@ from hmm_lib.core.hmm import _stationary
 from hmm_lib.solvers.coupled.coupling.protocol import (
     align_AOC_by_T_probes_ctx,
     project_cols,
+    resolve_channel_weights,
+    weighted_probe_mean,
 )
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
 
@@ -28,7 +30,8 @@ class SoftProbeCoupling:
         )
 
         T_prev = state.T_prev if state.T_prev is not None else state.T
-        T_avg = np.mean(T_probes, axis=0)
+        w = resolve_channel_weights(state, ctx)
+        T_avg = weighted_probe_mean(T_probes, w)
         rho = ctx.params.rho
         T = project_cols(rho * T_prev + (1.0 - rho) * T_avg, ctx)
 

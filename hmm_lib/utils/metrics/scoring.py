@@ -31,6 +31,8 @@ class FitResult:
     jpt_recon_history_cpd : legacy alias; identical to ``jpt_recon_history``
     T_delta_history : ||T - T_prev||_F per outer iteration (HMM parameter convergence)
     O_delta_history : sum_n ||O[n] - O_prev[n]||_F per iteration (stored, not plotted)
+    perm_count_history : per-iteration count of channels with non-identity alignment
+    sync_apply_history : per-iteration bool for sync_cpd (pairwise sync active)
     n_iter       : number of iterations run
     converged    : whether early stopping was triggered
     elapsed_s    : wall-clock time in seconds
@@ -43,6 +45,8 @@ class FitResult:
     jpt_recon_history_cpd: Optional[List[List[np.ndarray]]] = None
     T_delta_history: Optional[List[float]] = None
     O_delta_history: Optional[List[float]] = None
+    perm_count_history: Optional[List[int]] = None
+    sync_apply_history: Optional[List[bool]] = None
     n_iter:       int = 0
     converged:    bool = False
     elapsed_s:    float = 0.0

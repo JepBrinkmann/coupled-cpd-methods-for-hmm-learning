@@ -9,6 +9,7 @@ from hmm_lib.solvers.coupled.fit.form2_mm import Form2MMFit
 from hmm_lib.solvers.coupled.fit.hybrid import HybridFit
 from hmm_lib.solvers.coupled.fit.joint import JointFit
 from hmm_lib.solvers.coupled.fit.moment_em import MomentEMFit
+from hmm_lib.solvers.coupled.fit.sync_cpd import SyncCPDFit
 
 __all__ = [
     "CPDAlsFit",
@@ -20,4 +21,5 @@ __all__ = [
     "HybridFit",
     "JointFit",
     "MomentEMFit",
+    "SyncCPDFit",
 ]

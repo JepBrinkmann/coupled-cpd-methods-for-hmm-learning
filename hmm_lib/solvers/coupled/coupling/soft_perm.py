@@ -24,6 +24,7 @@ from hmm_lib.solvers.coupled.coupling.protocol import (
     apply_lambda_T,
     project_cols,
     record_channel_Pi,
+    resolve_channel_weights,
     stack_OC,
 )
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
@@ -99,7 +100,8 @@ class SoftPermCoupling:
         else:
             T_soft = project_cols(T_avg, ctx)
 
-        O_stack, C_stack = stack_OC(state.O, state.C)
+        w = resolve_channel_weights(state, ctx)
+        O_stack, C_stack = stack_OC(state.O, state.C, w)
         T_nnls = np.zeros((K, K))
         for j in range(K):
             sol, _ = nnls(O_stack, C_stack[:, j])

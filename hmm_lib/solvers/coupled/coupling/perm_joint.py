@@ -20,6 +20,7 @@ from hmm_lib.solvers.coupled.coupling.protocol import (
     align_AOC_to_shared_T,
     apply_lambda_T,
     project_cols,
+    resolve_channel_weights,
     revive_cols,
     stack_OC,
 )
@@ -46,7 +47,8 @@ class PermJointCoupling:
                 state, T_probes, T, method=method,
             )
 
-            O_stack, C_stack = stack_OC(state.O, state.C)
+            w = resolve_channel_weights(state, ctx)
+            O_stack, C_stack = stack_OC(state.O, state.C, w)
             T_new = np.zeros((K, K))
             for j in range(K):
                 sol, _ = nnls(O_stack, C_stack[:, j])

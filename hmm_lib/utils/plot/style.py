@@ -10,9 +10,10 @@ Seven colour **families** (muted rainbow, nudged ~10% toward white)::
   2. Fit 1 (als) — yellow / gold
   3. Fit 2 (struct) — green
   4. Fit 3 (extrap) — teal / cyan
-  5. BW          — blue
-  6. JPT build   — purple
-  7. Reserve     — soft red (experimental)
+  5. Fit 4 (sync) — indigo / violet
+  6. BW          — blue
+  7. JPT build   — purple
+  8. Reserve     — soft red (experimental)
 
 Within a fit family, couplings get **noticeably different** shades of that
 hue.  Marker = fit family (hollow); linestyle = coupling letter.
@@ -53,6 +54,7 @@ _FIT_MARKER: Dict[str, Tuple[str, str]] = {
     "1": ("^", "none"),   # triangle up — als
     "2": ("s", "none"),   # square — struct
     "3": ("v", "none"),   # triangle down — extrap
+    "4": ("h", "none"),   # hexagon — sync
 }
 
 _COUPLING_LINESTYLES: Dict[str, LineStyle] = {
@@ -107,10 +109,23 @@ _FIT3_COLORS: Tuple[str, ...] = (
     "#3A888C",  # h muted
 )
 
+# Fit 4 — indigo / violet (not soft-red Reserve, not JPT purple)
+_FIT4_COLORS: Tuple[str, ...] = (
+    "#6B5B95",  # a indigo
+    "#5A4A88",  # b deeper — default 4b sync/nnls
+    "#7E6EAA",  # c lighter
+    "#4A3A78",  # d deep
+    "#8A7ABA",  # e
+    "#3A2A68",  # f dark indigo
+    "#9A8ACA",  # g pale violet
+    "#5A4A80",  # h muted
+)
+
 _TAXONOMY_COLORS: Dict[str, str] = {
     **{f"1{L}": _FIT1_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
     **{f"2{L}": _FIT2_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
     **{f"3{L}": _FIT3_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
+    **{f"4{L}": _FIT4_COLORS[i] for i, L in enumerate(_COUPLING_LETTERS)},
 }
 
 JPT_METHOD = "JPT"
@@ -121,6 +136,7 @@ _STANDALONE_COLORS: Dict[str, str] = {
     "BW_multistream": "#0072BD",  # MATLAB blue
     "BaumWelch": "#0072BD",
     "BW_independent": "#4A90C8",  # lighter blue
+    "ST_decode": "#8B5A2B",       # saddle brown — same-time + decode
     JPT_METHOD: "#7E2F8E",        # MATLAB purple
     RESERVE_METHOD: "#E07060",    # soft red
 }
@@ -130,6 +146,7 @@ _STANDALONE_MARKERS: Dict[str, Tuple[str, str]] = {
     "BW_multistream": ("D", "none"),  # diamond
     "BaumWelch": ("D", "none"),
     "BW_independent": ("p", "none"),  # pentagon
+    "ST_decode": ("*", "none"),       # star
     JPT_METHOD: ("x", "none"),        # cross
     RESERVE_METHOD: ("*", "none"),    # star last
 }
@@ -139,6 +156,7 @@ _STANDALONE_LINESTYLES: Dict[str, LineStyle] = {
     "BW_multistream": (0, (2, 1)),
     "BaumWelch": (0, (2, 1)),
     "BW_independent": (0, (4, 1, 1, 1)),
+    "ST_decode": (0, (5, 1, 1, 1, 1, 1)),
     JPT_METHOD: (0, (1, 1.5)),
     RESERVE_METHOD: (0, (6, 2, 1, 2)),
 }
@@ -150,8 +168,8 @@ _RESERVE_SHADES: Tuple[str, ...] = (
 )
 
 _V1_TO_V2_COMBO: Dict[str, str] = {
-    "4a": "2a", "4b": "2b", "4c": "2c", "4d": "2d",
-    "4e": "2e", "4f": "2f", "4g": "2g", "4l": "2h",
+    # Old extrap (v1 fit 6) → fit 3.  Old struct (v1 fit 4) is gone as an
+    # alias here: fit 4 is now sync; use ``2*`` / Structured_BCD for struct.
     "6a": "3a", "6b": "3b", "6c": "3c", "6d": "3d",
     "6e": "3e", "6f": "3f", "6g": "3g", "6l": "3h",
     "1l": "1h",
@@ -160,7 +178,7 @@ _V1_TO_V2_COMBO: Dict[str, str] = {
 
 def _combo_taxonomy_key(key: str) -> Optional[str]:
     k = str(key).strip()
-    if len(k) == 2 and k[0] in "123" and k[1] in _COUPLING_LETTERS:
+    if len(k) == 2 and k[0] in "1234" and k[1] in _COUPLING_LETTERS:
         return k
     if k in _V1_TO_V2_COMBO:
         return _V1_TO_V2_COMBO[k]
@@ -205,6 +223,15 @@ _LEGACY_COLORS: Dict[str, str] = {
     "PINV_BCD_Ridge": _RESERVE_SHADES[4],
     "NNLS_BCD": _RESERVE_SHADES[1],
     "Mirror_BCD": _RESERVE_SHADES[2],
+    # Registry-style sync keys alias to fit-4 taxonomy colours
+    "sync_cpd+soft_probe": _FIT4_COLORS[0],
+    "sync_cpd+stacked_nnls": _FIT4_COLORS[1],
+    "sync_cpd+stacked_pinv": _FIT4_COLORS[2],
+    "sync_cpd+stacked_mirror": _FIT4_COLORS[3],
+    "sync_cpd+manifold_pg": _FIT4_COLORS[4],
+    "sync_cpd+combined_form2": _FIT4_COLORS[5],
+    "sync_cpd+probe_consensus": _FIT4_COLORS[6],
+    "sync_cpd+perm_joint": _FIT4_COLORS[7],
 }
 
 _LEGACY_MARKERS: Dict[str, str] = {
@@ -220,6 +247,15 @@ _LEGACY_MARKERS: Dict[str, str] = {
     "PINV_BCD_Ridge": "h",
     "NNLS_BCD": "h",
     "Mirror_BCD": "h",
+    # sync registry keys share fit-4 diamond marker
+    "sync_cpd+soft_probe": "h",
+    "sync_cpd+stacked_nnls": "h",
+    "sync_cpd+stacked_pinv": "h",
+    "sync_cpd+stacked_mirror": "h",
+    "sync_cpd+manifold_pg": "h",
+    "sync_cpd+combined_form2": "h",
+    "sync_cpd+probe_consensus": "h",
+    "sync_cpd+perm_joint": "h",
 }
 
 _LEGACY_LINESTYLES: Dict[str, LineStyle] = {
@@ -235,6 +271,14 @@ _LEGACY_LINESTYLES: Dict[str, LineStyle] = {
     "PINV_BCD_Ridge": (0, (4, 2, 1, 2)),
     "NNLS_BCD": "--",
     "Mirror_BCD": "-.",
+    "sync_cpd+soft_probe": _COUPLING_LINESTYLES["a"],
+    "sync_cpd+stacked_nnls": _COUPLING_LINESTYLES["b"],
+    "sync_cpd+stacked_pinv": _COUPLING_LINESTYLES["c"],
+    "sync_cpd+stacked_mirror": _COUPLING_LINESTYLES["d"],
+    "sync_cpd+manifold_pg": _COUPLING_LINESTYLES["e"],
+    "sync_cpd+combined_form2": _COUPLING_LINESTYLES["f"],
+    "sync_cpd+probe_consensus": _COUPLING_LINESTYLES["g"],
+    "sync_cpd+perm_joint": _COUPLING_LINESTYLES["h"],
 }
 
 METHOD_COLORS: Dict[str, str] = {**_METHOD_COLORS, **_LEGACY_COLORS}

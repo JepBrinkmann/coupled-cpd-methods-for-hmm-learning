@@ -22,6 +22,7 @@ from hmm_lib.core.hmm import _stationary
 from hmm_lib.solvers.coupled.coupling.protocol import (
     align_AOC_by_T_probes_ctx,
     project_cols,
+    resolve_channel_weights,
     revive_cols,
     stack_OC,
 )
@@ -44,7 +45,8 @@ class StructTCoupling:
         ]
         _, state = align_AOC_by_T_probes_ctx(state, T_probes, ctx)
 
-        O_stack, C_stack = stack_OC(state.O, state.C)
+        w = resolve_channel_weights(state, ctx)
+        O_stack, C_stack = stack_OC(state.O, state.C, w)
 
         T = np.zeros((K, K))
         for j in range(K):

@@ -3,7 +3,7 @@ Fit×coupling display names and legacy aliases.
 
 Taxonomy **v2** (competitive panel only)::
 
-    Fits 1–3:  als, struct, extrap
+    Fits 1–4:  als, struct, extrap, sync
     Couplings a–h: soft, nnls, pinv, mirror, manifold, form2, consensus, perm_joint
 
 ``1`` = ``cpd_als`` and ``a`` = ``soft_probe`` are **frozen forever**.
@@ -13,7 +13,7 @@ Demoted fits/couplings stay in the registry and docs but are
 
 Canonical **data keys**::
 
-    1a, 1b, 2c, 3c, …      # competitive combos
+    1a, 1b, 2c, 3c, 4b, …      # competitive combos
     Uncoupled, BW_multistream
 
 **Legend labels**::
@@ -21,6 +21,7 @@ Canonical **data keys**::
     1a — als/soft
     2c — struct/pinv
     3c — extrap/pinv
+    4b — sync/nnls
 """
 
 from __future__ import annotations
@@ -35,12 +36,14 @@ FIT_ID: Dict[str, str] = {
     "cpd_als": "1",
     "hybrid": "2",
     "cpd_als_extrap": "3",
+    "sync_cpd": "4",
 }
 
 FIT_SHORT: Dict[str, str] = {
     "cpd_als": "als",
     "hybrid": "struct",
     "cpd_als_extrap": "extrap",
+    "sync_cpd": "sync",
     # Experimental (documented, not numbered in the primary panel)
     "cpd_als_delay": "delayed",
     "bcd": "bcd",
@@ -84,13 +87,13 @@ _ID_TO_COUPLING = {v: k for k, v in COUPLING_ID.items()}
 # Taxonomy v1 → v2 (old numbered/lettered combo keys)
 # ---------------------------------------------------------------------------
 
-# Fit renumber: old 4 (struct) → 2, old 6 (extrap) → 3. Fit 1 frozen.
+# Fit renumber (historical): old struct was v1 fit 4 → v2 fit 2; old extrap
+# was v1 fit 6 → v2 fit 3.  Fit **4** is now ``sync_cpd`` (not a remap).
 # Coupling reletter: old l (perm_joint) → h. Letters a–g frozen.
 # Demoted old fits 2/3/5/7 and couplings soft_perm/struct_T/em_bridge
 # are *not* rewritten to a competitive ID.
 _V1_FIT_TO_V2 = {
     "1": "1",
-    "4": "2",
     "6": "3",
 }
 _V1_COUPLING_TO_V2 = {
@@ -202,15 +205,9 @@ LEGACY_TO_CANONICAL: Dict[str, str] = {
     "ALS+NNLS": "1b",
     "PINV": "bcd+stacked_pinv",
     "Structured": "2b",
-    # Explicit v1 taxonomy ids that move
-    "4a": "2a",
-    "4b": "2b",
-    "4c": "2c",
-    "4d": "2d",
-    "4e": "2e",
-    "4f": "2f",
-    "4g": "2g",
-    "4l": "2h",
+    # Pre-sync v1 taxonomy: fit 4 was struct (now fit 2). Prefer ``2*``.
+    # Explicit class / name aliases above cover Structured_BCD.
+    # Do **not** remap bare ``4*`` here — fit 4 is now sync_cpd.
     "6a": "3a",
     "6b": "3b",
     "6c": "3c",
@@ -231,6 +228,7 @@ STANDALONE_METHODS: Tuple[str, ...] = (
     "BW_multistream",
     "BaumWelch",
     "BW_independent",
+    "ST_decode",
 )
 
 # Axis-sweep panel from combo_stability screen (2026-08-05).

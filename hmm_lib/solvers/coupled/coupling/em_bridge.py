@@ -21,6 +21,7 @@ from hmm_lib.solvers.coupled.coupling.protocol import (
     align_AOC_by_T_probes_ctx,
     apply_lambda_T,
     project_cols,
+    resolve_channel_weights,
 )
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
 from hmm_lib.solvers.cpd.cpd import form2_A
@@ -64,9 +65,13 @@ class EMBridgeCoupling:
         ]
         _, state = align_AOC_by_T_probes_ctx(state, T_probes, ctx)
 
+        w = resolve_channel_weights(state, ctx)
+        if w is None:
+            w = np.ones(ctx.N, dtype=float)
+
         xi = np.zeros((K, K), dtype=float)
         for n in range(ctx.N):
-            xi += _xi_from_jpt(ctx.jpts[n], state.O[n], T_cur, pi)
+            xi += w[n] * _xi_from_jpt(ctx.jpts[n], state.O[n], T_cur, pi)
 
         T = project_cols(xi, ctx)
         T = apply_lambda_T(T, params.lambda_T, K)

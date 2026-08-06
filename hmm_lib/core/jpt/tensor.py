@@ -82,6 +82,59 @@ class JPT:
         )
 
 
+@dataclass
+class CrossChannelPairs:
+    """
+    Same-time pairwise joints across observation channels.
+
+    ``M[n, n', a, b] ≈ P(Y_t^{(n)}=a, Y_t^{(n')}=b)``.  The diagonal
+    ``n = n'`` is unused (left as zeros).  Off-diagonal blocks satisfy
+    ``M[n', n] = M[n, n'].T`` for empirical counts from the same sequences.
+    """
+
+    M: np.ndarray
+    kind: JPTKind = JPTKind.EMPIRICAL
+    m: Optional[int] = None
+
+    def __post_init__(self):
+        if self.M.ndim != 4:
+            raise ValueError(
+                f"CrossChannelPairs.M must be (N, N, D, D); got {self.M.shape}"
+            )
+        N1, N2, D1, D2 = self.M.shape
+        if N1 != N2 or D1 != D2:
+            raise ValueError(
+                f"CrossChannelPairs.M must be square in channels and alphabet; "
+                f"got {self.M.shape}"
+            )
+
+    @property
+    def N(self) -> int:
+        return int(self.M.shape[0])
+
+    @property
+    def D(self) -> int:
+        return int(self.M.shape[2])
+
+    def pair(self, n: int, n_prime: int) -> np.ndarray:
+        """Return the ``D×D`` matrix ``M^{(n,n')}``."""
+        return self.M[n, n_prime]
+
+    def unique_upper(self) -> List[tuple[int, int, np.ndarray]]:
+        """``(n, n', M)`` for ``0 ≤ n < n' < N`` (``½ N(N−1)`` unique pairs)."""
+        out: List[tuple[int, int, np.ndarray]] = []
+        for n in range(self.N):
+            for np_ in range(n + 1, self.N):
+                out.append((n, np_, self.M[n, np_]))
+        return out
+
+    def __repr__(self) -> str:
+        return (
+            f"CrossChannelPairs(N={self.N}, D={self.D}, "
+            f"kind={self.kind.value}, m={self.m})"
+        )
+
+
 # ---------------------------------------------------------------------------
 # Multivariate collection
 # ---------------------------------------------------------------------------
@@ -237,6 +290,94 @@ class JPTBuilder:
         B = O
         C = O @ T
         return A, B, C, Tpi
+
+    @staticmethod
+    def sample_cross_channel_pairs(
+        obs: List[np.ndarray],
+        D: int,
+        normalise: bool = True,
+    ) -> np.ndarray:
+        """
+        Empirical same-time pairwise joints, shape ``(N, N, D, D)``.
+
+        ``M[n, n', a, b]`` counts ``(y_t^{(n)}=a, y_t^{(n')}=b)`` over
+        ``t``.  Diagonal blocks are left as zeros.  Lower triangle is the
+        transpose of the upper triangle.
+        """
+        N = len(obs)
+        if N < 2:
+            raise ValueError("cross-channel pairs need at least 2 channels")
+        m = len(obs[0])
+        for n, o in enumerate(obs):
+            if len(o) != m:
+                raise ValueError(
+                    f"channel lengths differ: channel 0 has {m}, "
+                    f"channel {n} has {len(o)}"
+                )
+        M = np.zeros((N, N, D, D), dtype=np.float64)
+        seqs = [np.asarray(o, dtype=int) for o in obs]
+        for n in range(N):
+            for np_ in range(n + 1, N):
+                flat = seqs[n] * D + seqs[np_]
+                counts = np.bincount(flat, minlength=D * D).astype(np.float64)
+                block = counts.reshape(D, D)
+                if normalise:
+                    total = block.sum()
+                    if total > 0:
+                        block = block / total
+                M[n, np_] = block
+                M[np_, n] = block.T
+        return M
+
+    @staticmethod
+    def cross_channel_pairs(
+        obs: List[np.ndarray],
+        D: Optional[int] = None,
+        normalise: bool = True,
+    ) -> CrossChannelPairs:
+        """
+        Build :class:`CrossChannelPairs` from synchronized discrete sequences.
+
+        Parameters
+        ----------
+        obs : list of N arrays, each shape (m,)
+            Integer observations in ``[0, D-1]``, aligned in time.
+        D : int, optional
+            Alphabet size.  Inferred as ``max(all obs) + 1`` when omitted.
+        normalise : bool
+            If True, each off-diagonal ``D×D`` block sums to 1.
+        """
+        if not obs:
+            raise ValueError("obs must be a non-empty list of sequences")
+        if D is None:
+            D = int(max(int(np.max(o)) for o in obs)) + 1
+        M = JPTBuilder.sample_cross_channel_pairs(obs, D=D, normalise=normalise)
+        return CrossChannelPairs(
+            M=M, kind=JPTKind.EMPIRICAL, m=len(obs[0]),
+        )
+
+    @staticmethod
+    def analytical_cross_channel_pairs(
+        O: List[np.ndarray],
+        pi: np.ndarray,
+    ) -> CrossChannelPairs:
+        """
+        Population same-time pairs under product emissions:
+
+            M^{(n,n')} = O^{(n)} diag(π) (O^{(n')})ᵀ.
+        """
+        N = len(O)
+        if N < 2:
+            raise ValueError("cross-channel pairs need at least 2 channels")
+        D = int(O[0].shape[0])
+        pi = np.asarray(pi, dtype=np.float64).ravel()
+        M = np.zeros((N, N, D, D), dtype=np.float64)
+        for n in range(N):
+            for np_ in range(n + 1, N):
+                block = O[n] @ np.diag(pi) @ O[np_].T
+                M[n, np_] = block
+                M[np_, n] = block.T
+        return CrossChannelPairs(M=M, kind=JPTKind.ANALYTICAL)
 
     @staticmethod
     def from_observations(

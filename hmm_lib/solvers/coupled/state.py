@@ -31,6 +31,7 @@ class SolverParams:
     simplex_proj: str = "abs"
     min_col_sum: float = 1e-8
     store_jpt_recon_history: bool = True
+    track_perm_history: bool = True
     verbose: bool = False
     # Alignment reference among T-probes:
     #   "prev_T"  — match each probe to previous shared T (default)
@@ -39,6 +40,10 @@ class SolverParams:
     align_reference: str = "prev_T"
     # Fraction of channels kept as inliers for probe_consensus coupling.
     consensus_keep_frac: float = 0.75
+    # Soft / stacked T aggregation: down-weight high-overlap channels.
+    use_channel_weights: bool = False
+    # sync_cpd: blend of mode-2 ALS vs pairwise sync proposal on O.
+    sync_alpha: float = 0.95
 
 
 @dataclass
@@ -54,6 +59,9 @@ class SolverContext:
     D: int
     rng: np.random.Generator
     params: SolverParams
+    # Same-time pairwise joints, shape (N, N, D, D); diagonal unused.
+    # Required for sync_cpd; ignored by other fit blocks.
+    cross_pairs: Optional[np.ndarray] = None
 
     @classmethod
     def from_jpts(
@@ -61,9 +69,17 @@ class SolverContext:
         jpts: List[np.ndarray],
         params: SolverParams,
         rng: Optional[np.random.Generator] = None,
+        cross_pairs: Optional[np.ndarray] = None,
     ) -> "SolverContext":
         N = len(jpts)
         D = int(jpts[0].shape[0])
+        pairs = None
+        if cross_pairs is not None:
+            pairs = np.asarray(cross_pairs, dtype=np.float64)
+            if pairs.shape != (N, N, D, D):
+                raise ValueError(
+                    f"cross_pairs shape {pairs.shape} != {(N, N, D, D)}"
+                )
         return cls(
             jpts=jpts,
             P1=[unfold(P, 0) for P in jpts],
@@ -74,6 +90,7 @@ class SolverContext:
             D=D,
             rng=rng or np.random.default_rng(),
             params=params,
+            cross_pairs=pairs,
         )
 
 
@@ -92,3 +109,9 @@ class SolverState:
     # block since the last fit step consumed them (``F ← F @ Pi.T``).
     # Fit blocks with labelled caches (e.g. extrap) must apply the same map.
     channel_Pi: Optional[List[np.ndarray]] = None
+    # Channels that received a non-identity permutation this coupling step.
+    perm_changed_channels: Optional[set[int]] = None
+    # Channels permuted on the previous coupling step (for sync_cpd gating).
+    last_n_perm: Optional[int] = None
+    # Set by sync_cpd each fit step: whether pairwise sync ran this iteration.
+    last_sync_applied: Optional[bool] = None

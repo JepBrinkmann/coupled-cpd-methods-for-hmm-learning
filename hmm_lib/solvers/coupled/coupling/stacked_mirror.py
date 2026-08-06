@@ -13,6 +13,7 @@ from hmm_lib.solvers.coupled.coupling.protocol import (
     align_AOC_by_T_probes_ctx,
     apply_lambda_T,
     project_cols,
+    resolve_channel_weights,
     stack_OC,
 )
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
@@ -32,7 +33,8 @@ class StackedMirrorCoupling:
         ]
         _, state = align_AOC_by_T_probes_ctx(state, T_probes, ctx)
 
-        O_stack, C_stack = stack_OC(state.O, state.C)
+        w = resolve_channel_weights(state, ctx)
+        O_stack, C_stack = stack_OC(state.O, state.C, w)
 
         # Least-squares proposal.
         T_ls = np.linalg.pinv(O_stack) @ C_stack

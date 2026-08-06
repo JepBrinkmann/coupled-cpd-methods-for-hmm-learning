@@ -30,6 +30,7 @@ from hmm_lib.solvers.coupled.fit import (
     HybridFit,
     JointFit,
     MomentEMFit,
+    SyncCPDFit,
 )
 from hmm_lib.solvers.coupled.state import SolverParams
 from hmm_lib.utils.cpd.ops import DEFAULT_COUPLED_ALPHA
@@ -46,13 +47,15 @@ FIT_BLOCKS: Dict[str, Type] = {
     "moment_em": MomentEMFit,
     "cpd_cyclic": CPDCyclicFit,
     "form2_mm": Form2MMFit,
+    "sync_cpd": SyncCPDFit,
 }
 
-# Competitive panel (taxonomy 1–3). ``cpd_als`` = 1 is frozen.
+# Competitive panel (taxonomy 1–4). ``cpd_als`` = 1 is frozen.
 FIT_BLOCK_ORDER = [
     "cpd_als",
     "hybrid",
     "cpd_als_extrap",
+    "sync_cpd",
 ]
 
 # Tried on mild; not competitive until a major redesign.
@@ -131,16 +134,16 @@ NAMED_COMBOS: Dict[str, Tuple[str, str]] = {
     "3f": ("cpd_als_extrap", "combined_form2"),
     "3g": ("cpd_als_extrap", "probe_consensus"),
     "3h": ("cpd_als_extrap", "perm_joint"),
-    # v1 aliases still accepted
-    "4a": ("hybrid", "soft_probe"),
-    "4b": ("hybrid", "stacked_nnls"),
-    "4c": ("hybrid", "stacked_pinv"),
-    "4d": ("hybrid", "stacked_mirror"),
-    "4e": ("hybrid", "manifold_pg"),
-    "4f": ("hybrid", "combined_form2"),
-    "4g": ("hybrid", "probe_consensus"),
-    "4h": ("hybrid", "perm_joint"),
-    "4l": ("hybrid", "perm_joint"),
+    # Fit 4 — sync_cpd (pairwise same-time O sync)
+    "4a": ("sync_cpd", "soft_probe"),
+    "4b": ("sync_cpd", "stacked_nnls"),
+    "4c": ("sync_cpd", "stacked_pinv"),
+    "4d": ("sync_cpd", "stacked_mirror"),
+    "4e": ("sync_cpd", "manifold_pg"),
+    "4f": ("sync_cpd", "combined_form2"),
+    "4g": ("sync_cpd", "probe_consensus"),
+    "4h": ("sync_cpd", "perm_joint"),
+    # v1 extrap aliases (old fit 6 → fit 3)
     "6a": ("cpd_als_extrap", "soft_probe"),
     "6b": ("cpd_als_extrap", "stacked_nnls"),
     "6c": ("cpd_als_extrap", "stacked_pinv"),
@@ -175,6 +178,7 @@ def make_solver(
     simplex_proj: str = "abs",
     min_col_sum: float = 1e-8,
     store_jpt_recon_history: bool = True,
+    track_perm_history: bool = True,
     verbose: bool = False,
     rng: Optional[np.random.Generator] = None,
     warm_start=None,
@@ -182,6 +186,8 @@ def make_solver(
     init_epsilon: float = 0.1,
     align_reference: str = "prev_T",
     consensus_keep_frac: float = 0.75,
+    use_channel_weights: bool = False,
+    sync_alpha: float = 0.95,
 ) -> JPTSolver:
     if fit not in FIT_BLOCKS:
         raise ValueError(f"unknown fit block {fit!r}; choose from {sorted(FIT_BLOCKS)}")
@@ -208,9 +214,12 @@ def make_solver(
         simplex_proj=simplex_proj,
         min_col_sum=min_col_sum,
         store_jpt_recon_history=store_jpt_recon_history,
+        track_perm_history=track_perm_history,
         verbose=verbose,
         align_reference=align_reference,
         consensus_keep_frac=consensus_keep_frac,
+        use_channel_weights=use_channel_weights,
+        sync_alpha=sync_alpha,
     )
     return JPTSolver(
         fit_block=FIT_BLOCKS[fit](),
@@ -283,4 +292,6 @@ def make_named_solver(name: str, **kwargs) -> JPTSolver:
         kwargs.setdefault("rho", 0.85)
     if coupling == "perm_joint":
         kwargs.setdefault("md_inner", 2)
+    if fit == "sync_cpd":
+        kwargs.setdefault("sync_alpha", 0.95)
     return make_solver(fit, coupling, **kwargs)

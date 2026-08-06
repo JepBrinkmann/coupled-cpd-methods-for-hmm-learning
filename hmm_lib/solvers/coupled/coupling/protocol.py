@@ -9,6 +9,7 @@ import numpy as np
 from hmm_lib.solvers.coupled.state import SolverContext, SolverState
 from hmm_lib.utils.matching.permutation import (
     apply_permutation,
+    is_identity_perm,
     pick_medoid_transition_index,
     transition_alignment_Pi,
 )
@@ -29,11 +30,81 @@ def project_cols(M: np.ndarray, ctx: SolverContext) -> np.ndarray:
     return proj_col_stochastic(M)
 
 
+def channel_weights_from_emissions(
+    O: Sequence[np.ndarray],
+    *,
+    eps: float = 1e-3,
+) -> np.ndarray:
+    """
+    Separability weights ``w_n ∝ max(eps, 1 − φ(O^{(n)}))``, mean-normalised to 1.
+
+    ``φ`` is the mean off-diagonal column cosine
+    (:func:`~hmm_lib.utils.metrics.bounds.emission_overlap_metric`).
+    High-overlap channels get small weight so they pull shared ``T`` less.
+    """
+    from hmm_lib.utils.metrics.bounds import emission_overlap_metric
+
+    N = len(O)
+    raw = np.empty(N, dtype=float)
+    for n in range(N):
+        phi = float(emission_overlap_metric(O[n]))
+        raw[n] = max(eps, 1.0 - phi)
+    mean = float(raw.mean())
+    if mean <= 0.0:
+        return np.ones(N, dtype=float)
+    return raw / mean
+
+
+def resolve_channel_weights(
+    state: SolverState,
+    ctx: SolverContext,
+) -> np.ndarray | None:
+    """Return emission-based weights when ``use_channel_weights`` is on."""
+    if not ctx.params.use_channel_weights:
+        return None
+    return channel_weights_from_emissions(state.O)
+
+
 def stack_OC(
     O: Sequence[np.ndarray],
     C: Sequence[np.ndarray],
+    weights: Sequence[float] | np.ndarray | None = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    return np.vstack(O), np.vstack(C)
+    """
+    Vertical stack of ``(O^{(n)}, C^{(n)})``.
+
+    When ``weights`` is given (length ``N``), each channel block is scaled by
+    ``√w_n`` so that ``‖C_stack − O_stack T‖_F² = Σ_n w_n ‖C^{(n)} − O^{(n)} T‖_F²``.
+    """
+    if weights is None:
+        return np.vstack(O), np.vstack(C)
+    w = np.asarray(weights, dtype=float).ravel()
+    if w.shape[0] != len(O):
+        raise ValueError(f"expected {len(O)} channel weights, got {w.shape[0]}")
+    sw = np.sqrt(np.maximum(w, 0.0))
+    return (
+        np.vstack([sw[n] * O[n] for n in range(len(O))]),
+        np.vstack([sw[n] * C[n] for n in range(len(C))]),
+    )
+
+
+def weighted_probe_mean(
+    T_probes: Sequence[np.ndarray],
+    weights: Sequence[float] | np.ndarray | None = None,
+) -> np.ndarray:
+    """Uniform or weighted average of per-channel ``T`` probes."""
+    if weights is None:
+        return np.mean(np.stack(T_probes, axis=0), axis=0)
+    w = np.asarray(weights, dtype=float).ravel()
+    if w.shape[0] != len(T_probes):
+        raise ValueError(f"expected {len(T_probes)} channel weights, got {w.shape[0]}")
+    total = float(w.sum())
+    if total <= 0.0:
+        return np.mean(np.stack(T_probes, axis=0), axis=0)
+    acc = np.zeros_like(T_probes[0], dtype=float)
+    for n, Tn in enumerate(T_probes):
+        acc += w[n] * Tn
+    return acc / total
 
 
 def apply_lambda_T(T: np.ndarray, lambda_T: float, K: int) -> np.ndarray:
@@ -49,6 +120,18 @@ def _ensure_channel_Pi(state: SolverState, N: int, K: int) -> List[np.ndarray]:
     return state.channel_Pi
 
 
+def begin_perm_tracking(state: SolverState) -> None:
+    """Reset per-iteration permutation counters (call before coupling)."""
+    state.perm_changed_channels = set()
+
+
+def perm_channels_changed(state: SolverState) -> int:
+    """Number of channels that applied a non-identity permutation this step."""
+    if state.perm_changed_channels is None:
+        return 0
+    return len(state.perm_changed_channels)
+
+
 def record_channel_Pi(state: SolverState, n: int, Pi: np.ndarray) -> None:
     """Accumulate a factor-column permutation ``F ← F @ Pi.T`` on channel ``n``."""
     K = int(Pi.shape[0])
@@ -56,6 +139,8 @@ def record_channel_Pi(state: SolverState, n: int, Pi: np.ndarray) -> None:
     pis = _ensure_channel_Pi(state, N, K)
     # Composition: apply previous map first, then Pi → F @ (Pi @ Pi_prev).T
     pis[n] = Pi @ pis[n]
+    if state.perm_changed_channels is not None and not is_identity_perm(Pi):
+        state.perm_changed_channels.add(n)
 
 
 def align_AOC_to_shared_T(

@@ -323,6 +323,7 @@ def plot_convergence_multi(
     xlabel: str = "Iteration",
     ylabel: str = "Loss",
     log_y: bool = True,
+    log_x: bool = False,
     title: str = "Convergence Comparison",
     figsize: Optional[Tuple] = None,
     show: bool = True,
@@ -354,6 +355,11 @@ def plot_convergence_multi(
         if vals:
             ax.set_yscale("log")
 
+    if log_x:
+        max_len = max((len(h) for h in histories.values() if h), default=1)
+        if max_len >= 1:
+            ax.set_xscale("log")
+
     ax.set_xlabel(xlabel)
     ax.set_ylabel(ylabel)
     ax.set_title(title, fontsize=12, fontweight="bold")
@@ -375,16 +381,16 @@ def plot_jpt_convergence_normalized(
     floor_true: float,
     xlabel: str = "Iteration",
     ylabel: str = (
-        r"$\sum_n \|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}"
-        r" - \widehat{\underline{\mathbf{P}}}^{(n)}\|_F"
-        r"\;/\; \sum_n \|\underline{\mathbf{P}}_{\mathrm{ref}}^{(n)}\|_F$"
+        r"$\sum_n \|\mathbf{P}_{\mathrm{ref}}^{(n)}"
+        r" - \widehat{\mathbf{P}}^{(n)}\|_F"
+        r"\;/\; \sum_n \|\mathbf{P}_{\mathrm{ref}}^{(n)}\|_F$"
     ),
-    title_top: str = r"vs ${}^{\infty}\underline{\mathbf{P}}$",
-    title_bottom: str = r"vs ${}^{(m)}\underline{\mathbf{P}}$",
+    title_top: str = r"vs ${}^{\infty}\mathbf{P}$",
+    title_bottom: str = r"vs ${}^{(m)}\mathbf{P}$",
     floor_label: str = (
         r"Sampling floor "
-        r"$\|{}^{(m)}\underline{\mathbf{P}}-{}^{\infty}\underline{\mathbf{P}}\|"
-        r"/\|{}^{\infty}\underline{\mathbf{P}}\|$"
+        r"$\|{}^{(m)}\mathbf{P}-{}^{\infty}\mathbf{P}\|"
+        r"/\|{}^{\infty}\mathbf{P}\|$"
     ),
     log_y: bool = True,
     log_x: bool = True,
@@ -396,13 +402,13 @@ def plot_jpt_convergence_normalized(
     Normalized HMM JPT mismatch over iterations (2×1 grid).
 
     **Top** — ``histories_true_ref``
-    ($\\underline{\\mathbf{P}}_{\\mathrm{ref}} = {}^{\\infty}\\underline{\\mathbf{P}}$).
+    ($\\mathbf{P}_{\\mathrm{ref}} = {}^{\\infty}\\mathbf{P}$).
 
     **Bottom** — ``histories_emp_ref``
-    ($\\underline{\\mathbf{P}}_{\\mathrm{ref}} = {}^{(m)}\\underline{\\mathbf{P}}$);
+    ($\\mathbf{P}_{\\mathrm{ref}} = {}^{(m)}\\mathbf{P}$);
     dashed line at ``floor_true``
-    $= \\|{}^{(m)}\\underline{\\mathbf{P}} - {}^{\\infty}\\underline{\\mathbf{P}}\\|_F
-    / \\|{}^{\\infty}\\underline{\\mathbf{P}}\\|_F$.
+    $= \\|{}^{(m)}\\mathbf{P} - {}^{\\infty}\\mathbf{P}\\|_F
+    / \\|{}^{\\infty}\\mathbf{P}\\|_F$.
 
     See ``docs/theory/jpt.md`` / ``docs/theory/notation.md``.
     """
