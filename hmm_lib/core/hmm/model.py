@@ -332,8 +332,10 @@ def sample_hmm_fast(
     return_states: bool = False,
 ):
     """
-    Vectorised sampler — much faster than sample_hmm for large m.
-    Uses cumulative sum trick to avoid per-step Python loops.
+    Faster sampler for large ``m``.
+
+    State transitions remain sequential; emissions are vectorised given the
+    state path (no per-timestep Python loop over observations).
 
     If ``return_states`` is True, also return the shared hidden path.
     """
@@ -342,25 +344,27 @@ def sample_hmm_fast(
 
     K, D, N = hmm.K, hmm.D, hmm.N
 
-    # Build cumulative transition and emission matrices
     T_cum = np.cumsum(hmm.T, axis=0)       # (K, K)
     pi_cum = np.cumsum(hmm.pi)              # (K,)
 
-    # Sample states
     states = np.empty(m, dtype=np.int32)
     u = rng.random(m)
     states[0] = np.searchsorted(pi_cum, u[0])
     for t in tqdm(range(1, m), desc="sample_hmm_fast states"):
         states[t] = np.searchsorted(T_cum[:, states[t - 1]], u[t])
 
-    # Sample observations
     data = []
+    chunk = 2_000_000
     for n in range(N):
-        O_cum = np.cumsum(hmm.O[n], axis=0)   # (D, K)
-        u_obs = rng.random(m)
+        O_cum = np.cumsum(hmm.O[n], axis=0)  # (D, K)
         obs = np.empty(m, dtype=np.int32)
-        for t in tqdm(range(m), desc=f"sample_hmm_fast obs ch{n}", leave=False):
-            obs[t] = np.searchsorted(O_cum[:, states[t]], u_obs[t])
+        for start in range(0, m, chunk):
+            stop = min(start + chunk, m)
+            sl = states[start:stop]
+            cdf = O_cum[:, sl]  # (D, b)
+            u_obs = rng.random(stop - start)
+            sym = np.sum(cdf < u_obs, axis=0, dtype=np.int32)
+            obs[start:stop] = np.minimum(sym, D - 1)
         data.append(obs)
 
     if return_states:

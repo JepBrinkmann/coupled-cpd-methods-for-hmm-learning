@@ -9,6 +9,7 @@ from hmm_lib.solvers.cpd import (
 )
 from hmm_lib.solvers.coupled import make_solver, FIT_BLOCKS, COUPLING_BLOCKS
 from hmm_lib.solvers.em.baum_welch import BaumWelch
+from hmm_lib.solvers.st_decode import STDecode, ST_Decode
 
 __all__ = [
     "UncoupledCPD",
@@ -19,6 +20,8 @@ __all__ = [
     "NNLS_BCD_CPD",
     "Mirror_BCD_CPD",
     "BaumWelch",
+    "STDecode",
+    "ST_Decode",
     "make_solver",
     "FIT_BLOCKS",
     "COUPLING_BLOCKS",
