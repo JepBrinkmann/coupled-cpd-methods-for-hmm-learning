@@ -7,9 +7,9 @@ Solvers decompose into two **structurally independent** axes:
 2. **Coupling block (method)** — how a **shared** transition matrix
    $\hat T$ (and $\hat\pi$, channel label alignment) is imposed.
 
-**Competitive panel (taxonomy v2):** numbered fits **1–3**, lettered
+**Competitive panel (taxonomy v2):** numbered fits **1–4**, lettered
 couplings **a–h**. **Frozen forever:** fit **1** = `cpd_als` (als) and
-coupling **a** = `soft_probe` (soft).
+coupling **a** = `soft_probe` (soft). Fit **4** = `sync_cpd` (sync).
 
 Other blocks stay in **code and docs** and on the mild heatmap, but are
 **experimental** (no primary number/letter): excluded from default sweeps
@@ -47,11 +47,12 @@ See [overview](overview.md).
 
 | Layer | Example | Rule |
 |-------|---------|------|
-| **Data key** | `1a`, `1b`, `2c`, `3c` | `{fit_id}{coupling_id}` |
-| **Legend** | `1a — als/soft` | `{id} — {fit_short}/{coupling_short}` |
+| **Data key** | `1a`, `1b`, `2c`, `3c`, `4b` | `{fit_id}{coupling_id}` |
+| **Legend** | `4b — sync/nnls` | `{id} — {fit_short}/{coupling_short}` |
 
 Fit shorts: `als`, **`struct`** (fit **2** / registry `hybrid`),
-**`extrap`** (fit **3** / `cpd_als_extrap`).
+**`extrap`** (fit **3** / `cpd_als_extrap`), **`sync`** (fit **4** /
+`sync_cpd`).
 
 Coupling shorts: `soft`, `nnls`, `pinv`, `mirror`, `manifold`, `form2`,
 `consensus`, **`perm_joint`** (coupling **h**).
@@ -228,7 +229,7 @@ versa; most of the interesting experimental cells are exactly those
 mixed pairs (e.g. `bcd+stacked_nnls`, `cpd_als+em_bridge`). There is no
 "experimental panel" that runs experimental × experimental only.
 
-### Experimental fits (6)
+### Experimental fits (7)
 
 | Key | Short | Why demoted (mild) |
 |-----|-------|--------------------|
@@ -238,6 +239,7 @@ mixed pairs (e.g. `bcd+stacked_nnls`, `cpd_als+em_bridge`). There is no
 | `moment_em` | moment_em | Pseudo-likelihood local-triple EM; best cell $0.52$, and slow |
 | `cpd_cyclic` | cyclic | Same CP objective, worse numerics; $\ge 1.58$ |
 | `form2_mm` | form2_mm | Slow ($18$–$69\,\mathrm{s}$/trial); $0.58$–$1.60$ |
+| `sync_cpd` | sync | Fit **4**: fit **1** + pairwise same-time sync blend on $O$; needs `cross_pairs` in `fit()` |
 
 ### Experimental couplings (3)
 
@@ -249,7 +251,7 @@ mixed pairs (e.g. `bcd+stacked_nnls`, `cpd_als+em_bridge`). There is no
 
 ### Running them
 
-`tests/smoke_coupled_combos.py` defaults to `FIT_BLOCK_ORDER` ×
+`tests/smoke/smoke_coupled_combos.py` defaults to `FIT_BLOCK_ORDER` ×
 `COUPLING_BLOCK_ORDER`, i.e. the competitive $3\times 8$ grid.
 
 - `--include-experimental` appends `FIT_BLOCK_EXPERIMENTAL` — **fits
@@ -297,6 +299,7 @@ hmm_lib/solvers/coupled/
 │   ├── cpd_als.py            # 1  (frozen)
 │   ├── hybrid.py             # 2  struct
 │   ├── cpd_als_extrap.py     # 3  extrap
+│   ├── sync_cpd.py           # 4  sync
 │   ├── cpd_als_delay.py      # experimental
 │   ├── bcd.py                # experimental
 │   ├── joint.py              # experimental

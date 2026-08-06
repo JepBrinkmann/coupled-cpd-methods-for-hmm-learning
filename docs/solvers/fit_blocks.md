@@ -63,8 +63,8 @@ simplex projection).
 coupling block then reads those matrices to update $T$.
 
 **Taxonomy v2.** Competitive fits are **1** `als`, **2** `struct`
-(registry `hybrid`), **3** `extrap`. Fit **1** is frozen. `delayed`,
-`bcd`, `joint`, `moment_em`, `cyclic`, and `form2_mm` are
+(registry `hybrid`), **3** `extrap`, **4** `sync`. Fit **1** is frozen.
+`delayed`, `bcd`, `joint`, `moment_em`, `cyclic`, and `form2_mm` are
 **experimental** (math below kept; not on the promising panel).
 
 **Numbering on this page is v2 only:** **1** = `cpd_als`, **2** =
@@ -413,7 +413,8 @@ is the next thing to try, not another coupling.
 
 | Parameter | Blocks that read it | Role |
 |-----------|---------------------|------|
-| $\alpha$ (`alpha`) | **1**, **2**, **3**, `delayed`, `cyclic`, `joint` | ALS vs structure blend weight (default $0.95$); `joint` uses it only to form $\lambda=\frac{1-\alpha}{\alpha}\lambda_A$ |
+| $\alpha$ (`alpha`) | **1**, **2**, **3**, `delayed`, `cyclic`, `joint`, `sync_cpd` | ALS vs structure blend weight (default $0.95$); `joint` uses it only to form $\lambda=\frac{1-\alpha}{\alpha}\lambda_A$ |
+| `sync_alpha` | `sync_cpd` | Blend of mode-2 ALS vs pairwise sync on $O$ (default $0.95$); sync off unless previous coupling had $n_{\mathrm{perm}}=0$ |
 | `o_passes` | `bcd` (mode-2 sweeps), `cyclic` ($K$-cycles) | Repeated inner sweeps |
 | $\lambda_A$ (`lambda_A`) | `joint` | Proximal strength multiplier toward Form-2 / $OT$ (default $1.0$) |
 | `momentum_beta` | **3** | Extrapolation $\gamma$ (clamped to $[0,0.25]$) |
@@ -475,6 +476,188 @@ heavier tail with $\rho$-damped soft coupling.
 2. **`prox_schedule`** — the only cheap idea left for `joint`.  
 3. Do **not** add more soft $\alpha$-blend variants; **1**, **2**, **3**,
    and `delayed` already span that design space.
+4. **`sync_cpd`** is implemented (experimental) — screen on hard
+   spread / heterogeneous channels before promoting.
+
+---
+
+## `sync_cpd` (short: `sync`) — fit **4**
+
+**Idea.** Same inline Form-2 $\alpha$-blend ALS as fit **1** on each
+channel JPT, but the emission update is a **second soft blend**: mode-2
+ALS from $\widehat{P}_{(2)}$ mixed with a proposal from
+**same-time cross-channel pairwise moments**. Keeps JPT + coupling
+intact; adds product-emission synchrony that univariate triples never
+see.
+
+**Name.** Registry key `sync_cpd`, short `sync`, taxonomy fit **4**
+(combos `4a`–`4h`; legend e.g. `4b — sync/nnls`). Prefer this over a
+longer “cross-channel extended ALS” label — the distinctive ingredient
+is the sync moment, not a new ALS variant.
+
+### Cross-channel pair matrices
+
+At a fixed time $t$, under product emissions
+
+```math
+M^{(n,n')}[a,b]
+=
+\mathbb{P}\bigl(Y_t^{(n)}=a,\, Y_t^{(n')}=b\bigr)
+=
+\sum_{k=1}^{K}
+\pi_k\,
+O^{(n)}[a,k]\,
+O^{(n')}[b,k],
+```
+
+i.e. $M^{(n,n')}=O^{(n)}\,\mathrm{diag}(\pi)\,(O^{(n')})^{\top}$.
+This is a $D\times D$ matrix (rank $\le K$), **not** a $D^N$ tensor and
+**not** a $D\times D\times K$ object — $K$ is the CP / mixture rank.
+
+Empirical estimate: histogram of synchronized pairs
+$(y_t^{(n)}, y_t^{(n')})$ over $t=1,\ldots,m$. Builder:
+`JPTBuilder.cross_channel_pairs` → `CrossChannelPairs` with array
+shape $(N,N,D,D)$.
+
+**Grid geometry.** $N(N-1)$ off-diagonal slots; $M^{(n',n)}=(M^{(n,n')})^{\top}$,
+so $\tfrac12 N(N-1)$ unique matrices. Diagonal unused (would be the
+marginal $\mathrm{diag}$-free $P(Y_t^{(n)})$ only).
+
+**What pairwise gives up vs $D^N$.** The full same-time joint factors as
+an $N$-mode CP of the $\{O^{(n)}\}$. Pairwise margins discard genuine
+higher-order residual structure beyond the product model, and lose some
+finite-sample efficiency vs counting the full tuple. Under an exact
+product-emission HMM they are usually enough to identify the $\{O^{(n)}\}$
+(with $N\ge 3$ and mild Kruskal-type conditions). For $D=200$, $N=150$,
+$D^N$ is impossible; $D\times D$ pairs are the scalable surrogate.
+Sample burden is $\sim D^2$ cells per pair (far lighter than a JPT’s
+$D^3$, and incomparable to $D^N$).
+
+**What pairs do *not* identify.** Transitions $T$. Same-time moments have
+no lag. Shared $T$ still comes from JPT structure ($C\approx OT$) + the
+coupling block.
+
+### Per-channel outer step
+
+**Requires** `cross_pairs` on `SolverContext` (pass
+`cross_pairs=…` into `JPTSolver.fit`). Without it the fit block raises —
+use fit **1** if you only have per-channel JPTs.
+
+```math
+\begin{aligned}
+A_{\mathrm{ALS}}
+&\leftarrow
+\mathrm{ALS}_{1}(\widehat{P}_{(1)};\, O, C),
+\\
+A
+&\leftarrow
+\psi\bigl(
+\alpha\, A_{\mathrm{ALS}}
++
+(1-\alpha)\,\mathrm{Form2}(O,T,\pi)
+\bigr),
+\\[0.5em]
+O_{\mathrm{ALS}}
+&\leftarrow
+\mathrm{ALS}_{2}(\widehat{P}_{(2)};\, A, C),
+\\
+O_{\mathrm{sync}}
+&\leftarrow
+\psi\Bigl(
+\frac{1}{N-1}
+\sum_{n'\neq n}
+\widehat{O}^{(n\mid n')}
+\Bigr),
+\\
+O
+&\leftarrow
+\psi\bigl(
+\alpha_{\mathrm{sync}}\, O_{\mathrm{ALS}}
++
+(1-\alpha_{\mathrm{sync}})\, O_{\mathrm{sync}}
+\bigr),
+\\[0.5em]
+C_{\mathrm{ALS}}
+&\leftarrow
+\mathrm{ALS}_{3}(\widehat{P}_{(3)};\, A, O),
+\\
+C
+&\leftarrow
+\psi\bigl(
+\alpha\, C_{\mathrm{ALS}}
++
+(1-\alpha)\, O T
+\bigr).
+\end{aligned}
+```
+
+Partner proposal from the population identity
+$M^{(n,n')}=O^{(n)}\,\mathrm{diag}(\pi)\,(O^{(n')})^{\top}$:
+
+```math
+\widehat{O}^{(n\mid n')}
+=
+M^{(n,n')}\,
+\bigl(
+\mathrm{diag}(\pi)\,(O^{(n')})^{\top}
+\bigr)^{+}.
+```
+
+Channels are visited sequentially (Gauss–Seidel): later channels see
+already-updated partners within the same outer fit step. That is the
+“$N-1$ partners per channel” loop — one ALS pass per channel, then
+$N-1$ pair proposals averaged into $O_{\mathrm{sync}}$.
+
+Default $\alpha_{\mathrm{sync}}=\texttt{sync\_alpha}=0.95$.  The sync blend is
+**skipped** whenever the previous coupling step permuted any channel
+($n_{\mathrm{perm}}>0$ on ``state.last_n_perm``); only plain mode-2 ALS
+runs until labels stabilise.  $\alpha$ (default $0.95$) still governs the
+$A$/$C$ Form-2 blend exactly as in fit **1**.
+
+### State labelling / permutations
+
+The empirical pair matrix $M^{(n,n')}$ is **label-free** (it counts
+$(y_t^{(n)}, y_t^{(n')})$). The sync **solve** is not: it assumes column
+$k$ of $O^{(n)}$ and column $k$ of $O^{(n')}$ refer to the same hidden
+state.
+
+**No extra alignment inside the fit block.** Partner $O^{(n')}$ is read
+off ``state.O`` as-is — same contract as stacked coupling, which stacks
+$(O,C)$ without re-matching inside the fit step. The **coupling block**
+aligns $(A,O,C)$ via $T$-probes **after every fit step**; at the start
+of the next outer iteration all channels should share the coupling's
+labelling.
+
+**Does $M$ “fix” misalignment?** No. $M$ is fixed counts; a wrong
+partner labelling still yields a valid-looking LS update for
+$O^{(n)}$, but one that mixes co-occurrence mass across the wrong state
+columns. Coupling can **reorder** columns on the next step; it does not
+undo arbitrary corruption inside column values from a bad sync blend.
+
+**Will it fail to converge?** Unlikely to diverge forever — coupling keeps
+re-estimating $T$ and re-permuting. The realistic failure modes are
+**slower convergence**, **permutation churn** (sync pushes $O$, coupling
+swaps labels), or a **mediocre fixed point** if $\alpha_{\mathrm{sync}}$
+is too high while labels are still wrong. Same class of risk as stacked
+$C=OT$, but sync is **more sensitive** because it compares channels
+directly during fit (univariate JPT ALS never does).
+
+**Recommended mitigation — gate sync on perm stability:**
+
+Sync runs only when ``state.last_n_perm == 0`` (set by the driver after
+each coupling step).  While any channel is still being relabelled,
+``sync_cpd`` reduces to fit **1** for that outer iteration.
+
+**Writes.** Free $A,O,C$ (same contract as **1**). Coupling blocks are
+unchanged.
+
+**Bias–variance framing.** Extra HMM / product constraints push the
+iterate onto the multivariate HMM manifold — usually good on synthetic
+HMM data; on real processes that are only *approximately* HMM, stronger
+structure can hurt likelihood fit while still helping a shared-$T$
+parameter error if the approximation is useful.
+
+**Code.** `hmm_lib/solvers/coupled/fit/sync_cpd.py`
 
 ---
 
@@ -592,7 +775,7 @@ per trial. Cold-start pseudo-likelihood EM is not competitive here.
 Registry also exposes two exploratory fit blocks that appear only on the
 mild combo heatmap. They are **not** in the promising overnight panel.
 They are also the two fits that need `--include-experimental` on
-`tests/smoke_coupled_combos.py`.
+`tests/smoke/smoke_coupled_combos.py`.
 
 **Why unused.** On the mild screen, pairings give
 $C_{\mathrm{total}}\gtrsim 1.5$ for `cyclic` and $\gtrsim 0.58$ for

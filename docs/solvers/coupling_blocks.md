@@ -5,7 +5,7 @@ $T$ (and $\pi$), given the current per-channel factors
 $(A^{(n)}, O^{(n)}, C^{(n)})$ written by the fit block.
 
 Parent: [combo taxonomy](combo_taxonomy.md). Matching:
-[permutation](../permutation_matching.md). Code:
+[permutation](permutation_matching.md). Code:
 `hmm_lib/solvers/coupled/coupling/`.
 
 ---
@@ -135,12 +135,15 @@ T
 Default $\rho=0.85$ (CoupledCPD). The blend is unconditional here, so
 $\rho=0$ simply means "take the probe mean".
 
-**No `channel_weights` in the composable driver.** `align_AOC_by_T_probes`
-accepts a `channel_weights` argument, but nothing in
-`hmm_lib/solvers/coupled/` ever passes one — only the legacy classes
-`legacy/coupled.py` and `legacy/coupled_als_nnls.py` do (they pass CP
-$\lambda$ vectors). Under `JPTSolver` the probe average is always
-uniform.
+**Optional channel weights.** When `use_channel_weights=True` on
+`SolverParams`, the soft average becomes a weighted mean
+$T_{\mathrm{avg}}=\sum_n w_n T^{(n)}/\sum_n w_n$ with
+$w_n\propto\max(\varepsilon,\,1-\phi(O^{(n)}))$ ($\phi$ = mean column
+cosine overlap). Default is off (uniform). Stacked couplings (**b**–**f**,
+**h**, experimental stack users) apply the same $w_n$ as
+$\sqrt{w_n}$-row weights so the stacked LS matches
+$\sum_n w_n\|C^{(n)}-O^{(n)}T\|_F^2$. Full write-up:
+[channel weights](channel_weights.md).
 
 **Interpretation.** Soft consensus: each channel votes a $T^{(n)}$ from
 its own $(O,C)$; the shared $T$ is a convex combination of the previous
@@ -922,7 +925,7 @@ only), from `tests/output/data/analysis/coupled_combo_mild.json`:
 
 **Caveat on the experimental rows.** `soft_perm`, `struct_T`, and
 `em_bridge` are not in `COUPLING_BLOCK_ORDER`, so
-`tests/smoke_coupled_combos.py` only runs them when you pass them
+`tests/smoke/smoke_coupled_combos.py` only runs them when you pass them
 explicitly via `--couplings` (`--include-experimental` adds experimental
 *fits* only). The numbers above come from runs that did exactly that.
 
@@ -988,12 +991,12 @@ Regime detail: [above](#regime-guide-paired-with-fits-1-3).
 | `perm_method` | all | `brute` / `qap` for $T$-matching ($K>7$ path of `soft_perm` too) |
 | `align_reference` | **a**–**f**, `struct_T`, `em_bridge` | `"prev_T"` (default), `"medoid"`, `"first"`. **g** forces medoid; **h** and `soft_perm` ignore it and always align onto the shared $T$ / $T_{\mathrm{prev}}$ |
 | `consensus_keep_frac` | **g** | Fraction of inlier channels (default $0.75$) |
+| `use_channel_weights` | **a**–**f**, **h**, `soft_perm`, `struct_T`, `em_bridge` | Bool (default `False`). Soft: weighted probe mean; stacked: $\sqrt{w_n}$ row scaling. Formula $w_n\propto\max(\varepsilon,1-\phi(O^{(n)}))$. **g** ignores it. Distinct from the legacy `channel_weights=` *list* on `align_AOC_by_T_probes` (CP $\lambda$ vectors). See [channel weights](channel_weights.md). |
 
 ### Parameters that are *not* live
 
 | Parameter | Reality |
 |-----------|---------|
-| `channel_weights` | Argument of `align_AOC_by_T_probes`, never supplied by any block under `hmm_lib/solvers/coupled/`. Only `legacy/coupled.py` and `legacy/coupled_als_nnls.py` pass it. **Legacy-only.** |
 | `align_freq` | Stored on `SolverParams` and accepted by `make_solver`, but **no composable coupling block reads it** — the driver realigns every outer iteration, unconditionally. It is honoured only inside `legacy/nnls_bcd.py` and `legacy/mirror_bcd.py`. Passing `align_freq=5` to `make_solver` changes nothing. |
 
 ### Shared fields with the fit axis
@@ -1040,4 +1043,4 @@ $\pi$; that only happens in `UncoupledCPD` ([uncoupled](uncoupled.md)).
 - [Combo taxonomy](combo_taxonomy.md)
 - [Hard BCD (legacy)](hard_bcd.md)
 - [CoupledCPD soft $T$](coupled.md)
-- [Permutation matching](../permutation_matching.md)
+- [Permutation matching](permutation_matching.md)

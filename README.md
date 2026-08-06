@@ -245,7 +245,7 @@ volumetric 3-D | mode-1 unfolding).  Default SNR grid
 
 ```bash
 python -m tests.analysis.jpt_noise_tensors
-python -m tests.analysis.jpt_noise_tensors --m 2000000 --snr-values 100 10 1 0.5 0.1
+python -m tests.analysis.jpt_noise_tensors --m 2000000 --snr-values 100 50 10 5 1 0.5 0.1
 ```
 
 Output: `tests/output/plots/analysis/jpt_noise_tensors.png`.
@@ -273,7 +273,7 @@ post-process | data pre-process vs SNR).
 
 Background: [JPT sampling floor](docs/theory/jpt.md#sampling-floor-and-convergence),
 [Form-2 CPD / $\lambda=\pi$](docs/theory/cpd.md),
-[`docs/permutation_matching.md`](docs/permutation_matching.md)
+[`docs/solvers/permutation_matching.md`](docs/solvers/permutation_matching.md)
 (cross-channel $T$ alignment: brute / QAP / spectral / Hungarian).
 Bibliography: [`docs/references.md`](docs/references.md).
 
@@ -311,11 +311,11 @@ before `from tests...` so kernels started under `tests/analysis/` etc. work.
 ## Overnight batch (~12–18 hours full at m=1e6 / 10 runs; ~half per phase)
 
 ```bash
-bash tests/run_overnight.sh --list
-bash tests/run_overnight.sh --phase 1          # today
-bash tests/run_overnight.sh --phase 2          # tomorrow
+bash tests/overnight/run_overnight.sh --list
+bash tests/overnight/run_overnight.sh --phase 1          # today
+bash tests/overnight/run_overnight.sh --phase 2          # tomorrow
 # or detached:
-nohup bash tests/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
+nohup bash tests/overnight/run_overnight.sh --phase 1 >> tests/output/data/overnight/nohup.log 2>&1 &
 ```
 
 `--phase 1`: states, emissions, epsilon, emission_spread, noise, lambda_T  
