@@ -47,8 +47,9 @@ from tests.common.sweep_common import configure_matplotlib, default_plot_dir, de
 
 
 # High → low SNR (omit 10^{-2}: clean-sized bins clip mass to corners).
+# Decades + half-steps from 100 down to 0.1 (∞ always separate).
 DEFAULT_SNR_VALUES: tuple[float, ...] = (
-    1e2, 1e1, 1.0, 5e-1, 1e-1,
+    1e2, 50.0, 1e1, 5.0, 1.0, 5e-1, 1e-1,
 )
 
 
@@ -59,7 +60,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--m", type=float, default=1_000_000,
                    help="Sample length for empirical JPTs (default 1e6).")
     p.add_argument("--snr-values", type=float, nargs="+", default=None,
-                   help="Power-SNR grid (default: 100 10 1 0.5 0.1). "
+                   help="Power-SNR grid (default: 100 50 10 5 1 0.5 0.1). "
                         "Noiseless empirical row is always included.")
     p.add_argument("--noise-values", type=float, nargs="+", default=None,
                    help="Absolute σ_n values (overrides --snr-values).")
