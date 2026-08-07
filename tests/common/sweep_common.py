@@ -113,8 +113,15 @@ def active_cp_methods() -> Tuple[str, ...]:
 # Optional classical baseline (multistream shared-T EM).
 BW_METHOD = "BW_multistream"
 
-# Cross-channel T-alignment: brute K! for small K; QAP beyond this (time).
-DEFAULT_PERM_BRUTE_MAX_K = 6
+# Cross-channel T-alignment: support-size ladder (exact) up through this K;
+# QAP (+ ladder front-end) beyond.  Raised to 8 once the ladder made
+# K=7–8 brute practical for overnight states sweeps.
+DEFAULT_PERM_BRUTE_MAX_K = 8
+
+
+def default_perm_method(K: int, brute_max_K: int = DEFAULT_PERM_BRUTE_MAX_K) -> str:
+    """Sweep / trial default: ``brute`` for ``K <= brute_max_K``, else ``qap``."""
+    return "brute" if int(K) <= int(brute_max_K) else "qap"
 
 # Experimental BCD / struct variants (no warm-start; fair cold-start).
 # Not on the promising axis panel — keys must not collide with taxonomy 3*.
@@ -731,6 +738,8 @@ def fit_cp_methods(
     structured_alpha: float = DEFAULT_COUPLED_ALPHA,
     align_signal: str = "T",
     init_seeds: Optional[Mapping[str, int]] = None,
+    data: Optional[List[np.ndarray]] = None,
+    D: Optional[int] = None,
 ) -> Dict[str, "FitResult"]:
     """
     Fit the active CP panel (default: Uncoupled, 1a, 1b, 2c, 3c).
@@ -738,6 +747,9 @@ def fit_cp_methods(
     Taxonomy **3c** is extrap/pinv (``cpd_als_extrap`` + ``stacked_pinv``),
     not experimental ``bcd+stacked_pinv``.  Experimental BCD lives under
     ``fit_hard_variants`` / registry keys ``bcd+stacked_*``.
+
+    Fit **4** (``sync_cpd``) needs same-time cross-channel pairs; pass
+    ``data`` (and optionally ``D``) so they can be built once per trial.
 
     Legacy hard/struct kwargs (``hard_warm_start``, ``hard_lambda_T``, …)
     still apply to ``1b`` when present.  Other taxonomy combos go through
@@ -748,7 +760,7 @@ def fit_cp_methods(
     row/column permutation (``T[i,j] <- T[perm[i], perm[j]]``).
     Brute-force K! search is exact but costs O(K! * K^2) per call, which
     becomes prohibitive at K >= 7.  When ``perm_method`` is None we default
-    to 'brute' for K <= 6 and 'qap' (FAQ on T) otherwise.
+    to 'brute' for K <= DEFAULT_PERM_BRUTE_MAX_K and 'qap' (FAQ on T) otherwise.
 
     ``align_signal`` must be ``'T'`` (pi-based alignment is disabled).
 
@@ -757,7 +769,7 @@ def fit_cp_methods(
     on a fixed problem). Legacy method names in ``init_seeds`` are accepted.
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
+        perm_method = default_perm_method(K)
 
     # Normalize init_seeds keys so legacy and taxonomy IDs both match.
     init_map: Dict[str, int] = {}
@@ -799,9 +811,31 @@ def fit_cp_methods(
             store_jpt_recon_history=False,
         ).fit(jpts)
 
-    # Taxonomy combos (2c, 3c, …) via the composable registry.
+    # Taxonomy combos (2c, 3c, 4b, …) via the composable registry.
+    from hmm_lib.core.jpt import JPTBuilder
     from hmm_lib.solvers.coupled.naming import combo_parts
     from hmm_lib.solvers.coupled.registry import make_solver
+
+    cross_pairs = None
+    needs_pairs = False
+    for mid in wanted:
+        if mid in ("Uncoupled",) or mid in out:
+            continue
+        try:
+            fit, _coupling = combo_parts(mid)
+        except KeyError:
+            continue
+        if fit == "sync_cpd":
+            needs_pairs = True
+            break
+    if needs_pairs:
+        if not data:
+            raise ValueError(
+                "sync_cpd methods (fit 4*) require observation sequences; "
+                "pass data=… into fit_cp_methods / trial_errors"
+            )
+        D_use = int(D) if D is not None else int(jpts[0].shape[0])
+        cross_pairs = JPTBuilder.cross_channel_pairs(data, D=D_use).M
 
     for mid in sorted(wanted):
         if mid in out or mid in ("Uncoupled",):
@@ -827,7 +861,11 @@ def fit_cp_methods(
             kw["rho"] = 0.85
         else:
             kw["rho"] = 0.0
-        out[mid] = make_solver(fit, coupling, **kw).fit(jpts)
+        solver = make_solver(fit, coupling, **kw)
+        if fit == "sync_cpd":
+            out[mid] = solver.fit(jpts, cross_pairs=cross_pairs)
+        else:
+            out[mid] = solver.fit(jpts)
     return out
 
 
@@ -860,7 +898,7 @@ def trial_errors(
     method.  Legacy ``seed`` sets both when the dedicated args are omitted.
     """
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "qap"
+        perm_method = default_perm_method(hmm.K)
 
     ps, default_init = resolve_trial_seeds(
         problem_seed=problem_seed, init_seed=init_seed, seed=seed,
@@ -877,6 +915,8 @@ def trial_errors(
         structured_alpha=structured_alpha,
         align_signal=align_signal,
         init_seeds=init_seeds,
+        data=data,
+        D=hmm.D,
     )
     out: List[TrialResult] = [
         _score_aligned(
@@ -1331,15 +1371,31 @@ def _summary_to_jsonable(
     methods: Tuple[str, ...],
 ) -> Dict[str, Dict[str, Any]]:
     out: Dict[str, Dict[str, Any]] = {}
+    # Per-grid-point trial lists may have unequal lengths while a sweep is
+    # in progress (or while backfilling an expanded method panel).
+    trial_list_keys = ("trials", "time_trials", "jpt_time_trials")
     for m in methods:
-        s = summary[m]
+        s = summary.get(m)
+        if s is None:
+            continue
         block: Dict[str, Any] = {}
         for key, val in s.items():
-            if key in ("trials", "time_trials"):
+            if key in trial_list_keys:
                 block[key] = [np.asarray(v, dtype=float).tolist() for v in val]
             else:
                 block[key] = np.asarray(val, dtype=float).tolist()
         out[m] = block
+    # JPT synthetic series (attached by _attach_jpt_timing) is not in methods.
+    from hmm_lib.utils.plot.style import JPT_METHOD
+    if JPT_METHOD in summary and JPT_METHOD not in out:
+        s = summary[JPT_METHOD]
+        block = {}
+        for key, val in s.items():
+            if key in trial_list_keys:
+                block[key] = [np.asarray(v, dtype=float).tolist() for v in val]
+            else:
+                block[key] = np.asarray(val, dtype=float).tolist()
+        out[JPT_METHOD] = block
     return out
 
 
@@ -1433,7 +1489,7 @@ def save_sweep_results(
     else:
         summary = remap_dict_keys(summary)
 
-    n_done = sum(len(raw[methods[0]][i]) for i in range(n_values)) if methods else 0
+    n_done = _n_complete_cp_trials(raw, methods, n_values) if methods else 0
     fits_dir = fits_dir_for_results_json(path)
     if problem_seeds is None:
         problem_seeds = _empty_problem_seeds(n_values)
@@ -1613,12 +1669,16 @@ def try_resume_raw(
         errors=errors,
         times=payload.get("times"),
     )
-    n_skipped = sum(len(raw[merged[0]][i]) for i in range(n_values)) if merged else 0
+    n_skipped = _n_complete_cp_trials(raw, merged, n_values)
     stored = payload.get("problem_seeds")
     if stored:
         problem_seeds = _problem_seeds_from_lists(n_values, stored)
     else:
-        n_done = [len(raw[merged[0]][i]) for i in range(n_values)] if merged else []
+        cp0 = _cp_methods(merged)
+        n_done = (
+            [min(len(raw[m][i]) for m in cp0) for i in range(n_values)]
+            if cp0 else []
+        )
         problem_seeds = _synthesize_problem_seeds(
             n_values=n_values,
             n_done_per_value=n_done,
@@ -1628,15 +1688,42 @@ def try_resume_raw(
     return raw, raw_time, n_skipped, problem_seeds, merged
 
 
+def _cp_methods(methods: Tuple[str, ...]) -> Tuple[str, ...]:
+    """Active CP panel methods (exclude BW, which has its own backfill)."""
+    return tuple(m for m in methods if m != BW_METHOD)
+
+
+def _n_complete_cp_trials(
+    raw: Dict[str, Dict[int, List[float]]],
+    methods: Tuple[str, ...],
+    n_values: int,
+) -> int:
+    """
+    Count trials where every CP method has a stored score.
+
+    Used for resume progress: expanding ``THESIS_CP_METHODS`` must not treat
+    trials as done when only the first method (e.g. Uncoupled) is filled.
+    """
+    cp = _cp_methods(methods)
+    if not cp:
+        return 0
+    return sum(
+        min(len(raw[m][i]) for m in cp)
+        for i in range(n_values)
+    )
+
+
 def _trial_already_done(
     raw: Dict[str, Dict[int, List[float]]],
     methods: Tuple[str, ...],
     value_idx: int,
     trial_idx: int,
 ) -> bool:
-    if not methods:
+    """True iff every CP method already has ``trial_idx`` stored."""
+    cp = _cp_methods(methods)
+    if not cp:
         return False
-    return len(raw[methods[0]][value_idx]) > trial_idx
+    return all(len(raw[m][value_idx]) > trial_idx for m in cp)
 
 
 def _backfill_bw_multistream(
@@ -1723,7 +1810,7 @@ def _backfill_bw_multistream(
                 hmm, _jpts, data, _jpt_s = _unpack_problem(
                     make_fn(seed=problem_seed, **problem_cfg, **cache_kw)
                 )
-                perm_method = "brute" if hmm.K <= 6 else "qap"
+                perm_method = default_perm_method(hmm.K)
                 scored: List[TrialResult] = []
                 _maybe_bw_trial(
                     scored, hmm, data,
@@ -1854,7 +1941,7 @@ def fit_hard_variants(
     taxonomy ``3c`` (that id is extrap/pinv on the promising panel).
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
+        perm_method = default_perm_method(K)
 
     init_map: Dict[str, int] = {}
     if init_seeds:
@@ -1928,7 +2015,7 @@ def trial_hard_variant_errors(
 ) -> List[TrialResult]:
     """GT-align and score each hard variant (+ optional BW)."""
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "qap"
+        perm_method = default_perm_method(hmm.K)
 
     ps, default_init = resolve_trial_seeds(
         problem_seed=problem_seed, init_seed=init_seed, seed=seed,
@@ -1973,7 +2060,7 @@ def fit_spread_lambda_comparison(
     Fit Uncoupled, 1a, 2b (λ_T=0), and bcd/pinv at each λ_T (cold start).
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
+        perm_method = default_perm_method(K)
 
     init_map: Dict[str, int] = {}
     if init_seeds:
@@ -2070,7 +2157,7 @@ def trial_spread_lambda_errors(
 ) -> List[TrialResult]:
     """GT-align and score Uncoupled, Coupled, PINV_BCD at each λ_T (+ optional BW)."""
     if perm_method is None:
-        perm_method = "brute" if hmm.K <= 6 else "qap"
+        perm_method = default_perm_method(hmm.K)
 
     ps, default_init = resolve_trial_seeds(
         problem_seed=problem_seed, init_seed=init_seed, seed=seed,
@@ -2772,7 +2859,10 @@ def _run_sweep_loop(
             if _trial_already_done(raw, methods, i, j):
                 continue
 
-            problem_seed = int(seeds[j])
+            if j < len(problem_seeds[i]):
+                problem_seed = int(problem_seeds[i][j])
+            else:
+                problem_seed = int(seeds[j])
             include_bw_trial = bw_policy.should_run(j, effective_m)
             with quiet_nested_tqdm():
                 t_trial0 = time.perf_counter()
@@ -2804,13 +2894,18 @@ def _run_sweep_loop(
                     )
                 duration_s = time.perf_counter() - t_trial0
 
-            raw_jpt[i].append(float(jpt_s))
+            # Panel expansion / resume: only append slots that are still
+            # missing so we do not duplicate scores already in the checkpoint.
+            if len(raw_jpt[i]) == j:
+                raw_jpt[i].append(float(jpt_s))
             for tr in trials:
-                raw[tr.method][i].append(tr.total_err)
-                raw_time[tr.method][i].append(tr.elapsed_s)
-                if tr.method == BW_METHOD:
-                    bw_policy.record_bw(tr.elapsed_s, effective_m)
-            problem_seeds[i].append(problem_seed)
+                if len(raw[tr.method][i]) == j:
+                    raw[tr.method][i].append(tr.total_err)
+                    raw_time[tr.method][i].append(tr.elapsed_s)
+                    if tr.method == BW_METHOD:
+                        bw_policy.record_bw(tr.elapsed_s, effective_m)
+            if len(problem_seeds[i]) == j:
+                problem_seeds[i].append(problem_seed)
             meta_out.update(bw_policy.meta_updates())
 
             done += 1
@@ -3851,7 +3946,7 @@ def run_structured_alpha_lambda_grid(
     mean_err / std_err : (n_lambda, n_alpha) — row = λ_T, column = α
     """
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
+        perm_method = default_perm_method(K)
 
     n_a = len(alpha_values)
     n_l = len(lambda_values)

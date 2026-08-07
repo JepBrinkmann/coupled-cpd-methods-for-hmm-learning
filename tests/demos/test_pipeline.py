@@ -435,7 +435,8 @@ def run_demo(
         else:
             print(f"  Resume: no fit checkpoints under {run_dir}")
     if perm_method is None:
-        perm_method = "brute" if K <= 6 else "qap"
+        from tests.common.sweep_common import default_perm_method
+        perm_method = default_perm_method(K)
 
     if "Uncoupled" in results_fit:
         print("\n  [Uncoupled] (checkpoint)")

@@ -52,67 +52,78 @@ factor built from $(O^{(n)}, T, \pi)$.
 
 Coupled JPT solvers are a **product of two independent axes**:
 
-| Axis | What it does | IDs |
-|------|--------------|-----|
-| **Fit block** | Update $(A,O,C)$ against the JPT | **1–6** (`als`, `delayed`, `bcd`, `struct`, `joint`, `extrap`) |
-| **Coupling block** | Align channels and impose a shared $T$ | **a–g** (`soft`, `nnls`, `pinv`, `mirror`, `manifold`, `form2`, `consensus`) |
+| Axis | What it does | Competitive IDs |
+|------|--------------|-----------------|
+| **Fit block** | Update $(A,O,C)$ against the JPT | **1–4** (`als`, `struct`, `extrap`, `sync`) |
+| **Coupling block** | Align channels and impose a shared $T$ | **a**, **b**, **d**, **h** (`soft`, `nnls`, `mirror`, `perm_joint`) |
 
-Combo ID = `{fit}{coupling}` (e.g. **`1a`** = als/soft, **`2c`** = struct/pinv,
-**`3c`** = extrap/pinv). Legend form: `1a — als/soft`. Math and full matrix:
+Combo ID = `{fit}{coupling}` (e.g. **`1a`** = als/soft, **`4b`** = sync/nnls).
+Legend form: `1a — als/soft`. Status of every block (competitive /
+experimental / written off / future):
 [`docs/solvers/combo_taxonomy.md`](docs/solvers/combo_taxonomy.md),
 [`fit_blocks.md`](docs/solvers/fit_blocks.md),
 [`coupling_blocks.md`](docs/solvers/coupling_blocks.md).
 
-`UncoupledCPD` and `BaumWelch` stay **outside** that grid (no composable
-coupling loop).
+`UncoupledCPD`, `BaumWelch`, and `STDecode` stay **outside** that grid.
 
 ```
 sequences / JPTs
     │
     ├─ BaumWelch ──────────────── classical EM (not a JPT tensor fit)
+    ├─ STDecode ───────────────── same-time M + consensus decode (standalone)
     │
     └─ JPT-based
          ├─ UncoupledCPD ──────── CP-ALS per channel; reconcile T after fit
          │
          └─ Coupled combos ────── fit × coupling (composable registry)
-              fit:     1 als | 2 delayed | 3 bcd | 4 struct | 5 joint | 6 extrap
-              coupling: a soft | b nnls | c pinv | d mirror | e manifold | f form2 | g consensus
-              examples: 1a (paper Coupled), 1b (ALS+NNLS), 2c, 3c, …
+              fit:     1 als | 2 struct | 3 extrap | 4 sync
+              coupling: a soft | b nnls | d mirror | h perm_joint
+              overnight panel: Uncoupled, 1a, 1b, 1h, 2b, 2d, 3b, 3h, 4b, 4h
 ```
 
-### Default promising panel
+### Competitive overnight / sweep panel
 
-Sweeps / demos default to:
+```text
+Uncoupled, 1a, 1b, 1h, 2b, 2d, 3b, 3h, 4b, 4h
+```
 
-`Uncoupled`, **`1a`**, **`1b`**, **`2c`**, **`3c`** (+ optional `BW_multistream`).
+| Fit | Panel couplings | Why |
+|-----|-----------------|-----|
+| **1** als | `1a`, `1b`, `1h` | paper baseline + best stacked / perm_joint |
+| **2** struct | `2b`, `2d` | multi-regime stability top 2 (not `2c`/`2h`) |
+| **3** extrap | `3b`, `3h` | stability top 2 |
+| **4** sync | `4b`, `4h` | pairwise same-time sync on $O$ |
 
-Legacy Coupled CPD (**`1a`**) is always kept as the coupled baseline even
-when stronger variants are present.
+Override with `THESIS_CP_METHODS=…`. Optional `BW_multistream` /
+`STDecode` are standalones, not in that string. Legacy Coupled CPD
+(**`1a`**) stays as the coupled baseline.
 
-### Fit blocks (short)
+### Fit blocks (status)
 
-| ID | Short | Idea |
-|----|-------|------|
-| **1** | als | Soft CP-ALS with $\alpha$-blend of $A,C$ toward Form-2 |
-| **2** | delayed | Same as als, delayed structure pull |
-| **3** | bcd | Form-2 BCD: store $(O,T,\pi)$; $A,C$ derived; mode-2 LS for $O$ |
-| **4** | struct | Hybrid: α-ALS on ephemeral $A,C$, then mode-2 for $O$ |
-| **5** | joint | Soft ALS with dualized Form-2 / $OT$ targets |
-| **6** | extrap | ALS with Nesterov-style momentum on $T$ |
+| Status | ID / key | Short | Idea |
+|--------|----------|-------|------|
+| **Competitive** | **1** `cpd_als` | als | Soft CP-ALS; $\alpha$-blend $A,C$ toward Form-2 |
+| **Competitive** | **2** `hybrid` | struct | Soft ALS on $A,C$, then mode-2 $O$ |
+| **Competitive** | **3** `cpd_als_extrap` | extrap | ALS with Bro / Nesterov-style momentum |
+| **Competitive** | **4** `sync_cpd` | sync | Fit **1** + pairwise same-time sync on $O$ |
+| Experimental | `cpd_als_delay`, `bcd`, `moment_em` | … | Still constructible; not on panel |
+| Written off | `joint`, `cpd_cyclic`, `form2_mm` | … | Screened; not returning |
+| Future | `form2_gn`, `prox_schedule`, … | … | See [fit_blocks.md](docs/solvers/fit_blocks.md) |
 
-### Coupling blocks (short)
+### Coupling blocks (status)
 
-| ID | Short | Shared-$T$ step |
-|----|-------|-----------------|
-| **a** | soft | Per-channel probes $T^{(n)}\approx\mathrm{pinv}(O)C$; $\rho$-average |
-| **b** | nnls | Stacked nonnegative LS |
-| **c** | pinv | Stacked pseudoinverse |
-| **d** | mirror | LS + mirror descent on simplex columns |
-| **e** | manifold | Product-simplex projected gradient |
-| **f** | form2 | Combined Form-2 / mode-1+3 targets |
-| **g** | consensus | Soft + stacked probes with consensus keep |
+| Status | ID / key | Short | Shared-$T$ step |
+|--------|----------|-------|-----------------|
+| **Competitive** | **a** `soft_probe` | soft | Probe average with $\rho$ momentum |
+| **Competitive** | **b** `stacked_nnls` | nnls | Stacked nonnegative LS |
+| **Competitive** | **d** `stacked_mirror` | mirror | LS + mirror descent |
+| **Competitive** | **h** `perm_joint` | perm_joint | Alternate hard $\{P_n\}$ + NNLS |
+| Experimental | **c** pinv, **f** form2, **g** consensus | … | Solid; not on current overnight panel |
+| Written off | **e** manifold, `soft_perm`, `struct_T`, `em_bridge` | … | No win / fragile |
+| Future | pair-consensus on $M$, … | … | See [coupling_blocks.md](docs/solvers/coupling_blocks.md) |
 
-Default cross-channel alignment matches probes to the previous shared $T$
+Default cross-channel alignment: support-size ladder on $T$ (identity →
+swaps → …), then QAP only when needed for $K>8$
 (`align_reference="prev_T"`).
 
 ### Legacy class names → combo IDs
@@ -123,10 +134,10 @@ Named classes are thin wrappers around the registry:
 |--------------|-------|--------|
 | `CoupledCPD` | **1a** | als/soft |
 | `Coupled_ALS_NNLS_CPD` | **1b** | als/nnls |
-| `NNLS_BCD_CPD` | **3b** | bcd/nnls |
-| `PINV_BCD_CPD` | **3c** | bcd/pinv |
-| `Mirror_BCD_CPD` | **3d** | bcd/mirror |
-| `Structured_BCD_CPD` | **4b** | struct/nnls |
+| `Structured_BCD_CPD` | **2b** | struct/nnls |
+| `NNLS_BCD_CPD` | `bcd+stacked_nnls` | *(experimental fit)* |
+| `PINV_BCD_CPD` | `bcd+stacked_pinv` | *(experimental fit)* |
+| `Mirror_BCD_CPD` | `bcd+stacked_mirror` | *(experimental fit)* |
 
 Prefer taxonomy IDs / `make_named_solver("1b", …)` in new code and sweeps.
 
@@ -154,8 +165,13 @@ result_bw = bw.fit(data, D=hmm.D)  # sequences, not JPTs
 | `Uncoupled` | als (per ch.) | *(post-hoc)* | after fit |
 | **1a** | als | soft | soft average of probes |
 | **1b** | als | nnls | hard stacked NNLS |
-| **2c** | struct | pinv | hard stacked pinv |
-| **3c** | extrap | pinv | hard stacked pinv |
+| **1h** | als | perm_joint | alternate hard align + NNLS |
+| **2b** | struct | nnls | hard stacked NNLS |
+| **2d** | struct | mirror | LS + mirror |
+| **3b** | extrap | nnls | hard stacked NNLS |
+| **3h** | extrap | perm_joint | alternate hard align + NNLS |
+| **4b** | sync | nnls | sync $O$ + stacked NNLS |
+| **4h** | sync | perm_joint | sync $O$ + perm_joint |
 | `BW_multistream` | *(EM)* | *(EM)* | EM M-step |
 
 ---
@@ -175,19 +191,19 @@ jpts = JPTBuilder.empirical_set(data, D=hmm.D).arrays()
 # Taxonomy IDs (preferred)
 r_1a = make_named_solver("1a", K=4).fit(jpts)   # legacy Coupled / als/soft
 r_1b = make_named_solver("1b", K=4).fit(jpts)   # als/nnls
-r_2c = make_named_solver("2c", K=4).fit(jpts)   # struct/pinv
+r_4b = make_named_solver("4b", K=4).fit(jpts, cross_pairs=…)  # sync/nnls
 r_u  = UncoupledCPD(K=4).fit(jpts)
 r_bw = BaumWelch(K=4, mode="multistream").fit(data, D=hmm.D)
 
 print(hmm_error(hmm, r_1b))
 ```
 
-Legacy classes (`CoupledCPD`, `PINV_BCD_CPD`, …) still work as aliases of
+Legacy classes (`CoupledCPD`, `Structured_BCD_CPD`, …) still work as aliases of
 the same combos.
 
 ## Demo pipeline
 
-Compare the promising panel on one synthetic HMM and save diagnostic plots:
+Compare the competitive panel on one synthetic HMM and save diagnostic plots:
 
 ```bash
 python tests/demos/test_pipeline.py --save
@@ -197,11 +213,12 @@ python tests/demos/test_pipeline.py --save --m-baum-welch 0
 python tests/demos/test_pipeline.py --save --bw-mode both
 ```
 
-Panel: `Uncoupled`, `1a`, `1b`, `2c`, `3c`, optional BW. Interactive twin:
+Panel: `Uncoupled`, `1a`–`1h`, `2b`/`2d`, `3b`/`3h`, `4b`/`4h` (via
+`THESIS_CP_METHODS` / demo defaults), optional BW. Interactive twin:
 `tests/demos/demo_pipeline.ipynb`.
 
 Default `--bw-mode multistream` uses the same sample budget as `-m`.
-Pass `--hard-warm-start` to initialize `1b`/`2c`/`3c` from the `1a` fit.
+Pass `--hard-warm-start` to initialize hard stacked fits from the `1a` fit.
 
 ## JPT vs sample size (`jpt_vs_samples`)
 

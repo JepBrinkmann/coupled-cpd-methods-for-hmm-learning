@@ -7,13 +7,32 @@ Solvers decompose into two **structurally independent** axes:
 2. **Coupling block (method)** — how a **shared** transition matrix
    $\hat T$ (and $\hat\pi$, channel label alignment) is imposed.
 
-**Competitive panel (taxonomy v2):** numbered fits **1–4**, lettered
-couplings **a–h**. **Frozen forever:** fit **1** = `cpd_als` (als) and
-coupling **a** = `soft_probe` (soft). Fit **4** = `sync_cpd` (sync).
+## Status legend
 
-Other blocks stay in **code and docs** and on the mild heatmap, but are
-**experimental** (no primary number/letter): excluded from default sweeps
-and demos until a major redesign.
+| Status | Meaning |
+|--------|---------|
+| **Competitive** | On the overnight / sweep panel (or frozen baseline). Primary IDs. |
+| **Experimental** | Still constructible; not sure yet — may return to panel. |
+| **Written off** | Tried, screened poorly; **not** coming back as a primary method. |
+| **Future** | Sketch / successor idea; not implemented (or not as named). |
+
+**Competitive panel (taxonomy v2):**
+
+```text
+Uncoupled, 1a, 1b, 1h, 2b, 2d, 3b, 3h, 4b, 4h
+```
+
+| Axis | Competitive |
+|------|-------------|
+| Fits | **1** als, **2** struct, **3** extrap, **4** sync |
+| Couplings | **a** soft, **b** nnls, **d** mirror, **h** perm_joint |
+
+**Frozen forever:** fit **1** = `cpd_als` (als) and coupling **a** =
+`soft_probe` (soft).
+
+Letters **c**, **e**, **f**, **g** and demoted registry keys stay in
+code; see sections below. Do **not** call written-off blocks
+“experimental.”
 
 **"Independent" means structural, not hyperparametric.** Both blocks read
 one flat `SolverParams`, and several fields are shared: `momentum_beta`
@@ -28,8 +47,8 @@ set those two uses apart. See
 - [Fit blocks](fit_blocks.md)
 - [Coupling blocks](coupling_blocks.md)
 
-Scope: **coupled** JPT solvers only. `UncoupledCPD` and `BaumWelch` stay
-as standalone legacy drivers.
+Scope: **coupled** JPT solvers only. `UncoupledCPD`, `BaumWelch`, and
+`STDecode` stay as standalone drivers.
 
 Code: [`hmm_lib/solvers/coupled/`](#package-layout).
 See [overview](overview.md).
@@ -47,17 +66,17 @@ See [overview](overview.md).
 
 | Layer | Example | Rule |
 |-------|---------|------|
-| **Data key** | `1a`, `1b`, `2c`, `3c`, `4b` | `{fit_id}{coupling_id}` |
+| **Data key** | `1a`, `1b`, `2d`, `4b` | `{fit_id}{coupling_id}` |
 | **Legend** | `4b — sync/nnls` | `{id} — {fit_short}/{coupling_short}` |
 
 Fit shorts: `als`, **`struct`** (fit **2** / registry `hybrid`),
 **`extrap`** (fit **3** / `cpd_als_extrap`), **`sync`** (fit **4** /
 `sync_cpd`).
 
-Coupling shorts: `soft`, `nnls`, `pinv`, `mirror`, `manifold`, `form2`,
-`consensus`, **`perm_joint`** (coupling **h**).
+Coupling shorts (competitive): `soft`, `nnls`, `mirror`, **`perm_joint`**.
+Also in code: `pinv`, `manifold`, `form2`, `consensus`.
 
-Standalones stay `Uncoupled` / `BW_multistream`.
+Standalones stay `Uncoupled` / `BW_multistream` / `STDecode`.
 See `hmm_lib/solvers/coupled/naming.py`.
 
 ### What `make_named_solver` accepts
@@ -95,8 +114,9 @@ wins over these — every one is a `setdefault`.
 | **6** extrap | **3** extrap | |
 | **a–g** | **a–g** | frozen letters |
 | **l** perm_joint | **h** perm_joint | |
-| **2** delayed, **3** bcd, **5** joint, **7** moment_em | *(experimental)* | registry keys only |
-| **h** soft_perm, **i** struct_T, **k** em_bridge | *(experimental)* | registry keys only |
+| **2** delayed, **3** bcd, **5** joint, **7** moment_em | *(non-competitive)* | registry keys only |
+| **h** soft_perm, **i** struct_T, **k** em_bridge | *(written off)* | registry keys only |
+| *(new)* sync | **4** sync | competitive |
 
 Legacy class names (`Coupled` → `1a`, `Structured_BCD` → `2b`, …) and
 old IDs (`4c`, `6c`) still resolve via `canonicalize_method` /
@@ -182,6 +202,7 @@ Once $O$ and $C$ are on state, stacked couplings solve
 | **1** | `cpd_als` | `als` | Inline $\alpha$-blend CP-ALS; $O$ from mode-2 (**frozen**) |
 | **2** | `hybrid` | `struct` | Soft ALS on $A,C$ then mode-2 $O$; persist ALS $A,C$ |
 | **3** | `cpd_als_extrap` | `extrap` | Mild Bro extrapolated ALS + $\alpha$ Form-2 blend |
+| **4** | `sync_cpd` | `sync` | Fit **1** + pairwise same-time sync blend on $O$ (`cross_pairs`) |
 
 Full equations: [fit_blocks.md](fit_blocks.md).
 
@@ -193,76 +214,84 @@ $\varepsilon{=}0.1$, spread $2$.
 | Block | Best cell | Worst cell | Mild note |
 |-------|-----------|------------|-----------|
 | **1** `als` | **1h** $0.0145$ | **1a** $0.1050$ | Every hard coupler beats soft; **1b** $0.0266$ is the best stacked pairing |
-| **2** `struct` | **2h** $0.0155$ | **2e** $0.2599$ | Ranking is **h** ≫ **c** > **g** ≈ **d** > **a** > **f** ≫ **b** ≫ **e**. Soft (**2a**, $0.0386$) is only **fifth** — the older "struct is very strong with soft" claim does not hold |
-| **3** `extrap` | **3h** $0.0144$ | **3a** $0.1034$ | Flattest row: **b**–**h** all $0.014$–$0.019$; **3g** has the best *mean* ($0.0172$) |
+| **2** `struct` | **2h** $0.0155$ | **2e** $0.2599$ | Overnight keeps **2b**, **2d** (stability); **h** still best on mild alone |
+| **3** `extrap` | **3h** $0.0144$ | **3a** $0.1034$ | Overnight keeps **3b**, **3h** |
+| **4** `sync` | **4b** / **4h** | — | On overnight panel; needs sequences for `cross_pairs` |
 
 ---
 
 ## Competitive coupling blocks
 
-| ID | Key | Short | Mechanism |
-|----|-----|-------|-----------|
-| **a** | `soft_probe` | `soft` | Per-channel probes; align; $\rho$-momentum average (**frozen**) |
-| **b** | `stacked_nnls` | `nnls` | Column-wise NNLS on stacked $(O,C)$ |
-| **c** | `stacked_pinv` | `pinv` | $T\leftarrow\mathrm{pinv}(O_{\mathrm{stack}})\,C_{\mathrm{stack}}$ |
-| **d** | `stacked_mirror` | `mirror` | LS + mirror descent |
-| **e** | `manifold_pg` | `manifold` | Projected gradient on stacked LS |
-| **f** | `combined_form2` | `form2` | Stacked $C=OT$ + Form-2 $A$ residual |
-| **g** | `probe_consensus` | `consensus` | Medoid-align, trim outliers, average inliers |
-| **h** | `perm_joint` | `perm_joint` | Alternate hard $\{P_n\}$ align + stacked NNLS |
+| ID | Key | Short | On overnight panel? | Mechanism |
+|----|-----|-------|---------------------|-----------|
+| **a** | `soft_probe` | `soft` | **1a** | Probe average + $\rho$ (**frozen**) |
+| **b** | `stacked_nnls` | `nnls` | **1b**, **2b**, **3b**, **4b** | Column-wise NNLS on stacked $(O,C)$ |
+| **d** | `stacked_mirror` | `mirror` | **2d** | LS + mirror descent |
+| **h** | `perm_joint` | `perm_joint` | **1h**, **3h**, **4h** | Alternate hard $\{P_n\}$ + NNLS |
 
 Full equations: [coupling_blocks.md](coupling_blocks.md).
 
 ---
 
-## Experimental (kept; out of sweeps / demos)
+## Experimental (kept; may return)
 
-Full math and code remain. These blocks stay constructible via
-`make_solver(fit, coupling, …)` or `make_named_solver("fit+coupling", …)`
-and still appear on the mild combo heatmap (unnumbered labels). They are
-**not** in the promising overnight panel or demo defaults until a major
-redesign.
+Still constructible via `make_solver` / `make_named_solver("fit+coupling")`.
+**Not** “written off” — under-screened or niche, not on the overnight panel.
 
-**These are two independent lists, not one cross product.** An
-experimental fit can be paired with a competitive coupling and vice
-versa; most of the interesting experimental cells are exactly those
-mixed pairs (e.g. `bcd+stacked_nnls`, `cpd_als+em_bridge`). There is no
-"experimental panel" that runs experimental × experimental only.
+### Experimental fits
 
-### Experimental fits (7)
+| Key | Short | Note |
+|-----|-------|------|
+| `cpd_als_delay` | delayed | Soft delayed structure; weaker / coupling-sensitive vs **1**/**3** |
+| `bcd` | bcd | Usable with hard couplers only; collapses under soft/pinv/form2 |
+| `moment_em` | moment_em | Local-triple pseudo-likelihood EM; slow; maybe refinement only |
 
-| Key | Short | Why demoted (mild) |
-|-----|-------|--------------------|
-| `cpd_als_delay` | delayed | Weaker than **1** / **3** and very coupling-sensitive ($0.014$–$0.86$) |
-| `bcd` | bcd | Fragile cold-start; only `perm_joint` / `stacked_nnls` stay below $0.16$, the rest reach $\gtrsim 1.4$ |
-| `joint` | joint | $C_{\mathrm{total}}\approx 0.96$–$1.7$ with every coupling, even after the proximal rewrite |
-| `moment_em` | moment_em | Pseudo-likelihood local-triple EM; best cell $0.52$, and slow |
-| `cpd_cyclic` | cyclic | Same CP objective, worse numerics; $\ge 1.58$ |
-| `form2_mm` | form2_mm | Slow ($18$–$69\,\mathrm{s}$/trial); $0.58$–$1.60$ |
-| `sync_cpd` | sync | Fit **4**: fit **1** + pairwise same-time sync blend on $O$; needs `cross_pairs` in `fit()` |
+### Experimental couplings
 
-### Experimental couplings (3)
-
-| Key | Short | Why demoted (mild) | Revisit when |
-|-----|-------|--------------------|--------------|
-| `soft_perm` | soft_perm | Medians tie **h**, but means are $2$–$3\times$ worse; no win over **a–h** | Mid $K$, ambiguous early perms |
-| `struct_T` | struct_T | Never best; extra hyperparameters; collides on `lambda_A` | Sticky $T$, small $m$ / high $\varepsilon$ |
-| `em_bridge` | em_bridge | Fine under **1**/**2** ($\approx 0.016$) but $17$–$40\,\mathrm{s}$/trial and $0.154$ under **3** | Warm-start refinement vs BW triples |
+| Key | Short | Note |
+|-----|-------|------|
+| **c** `stacked_pinv` | pinv | Solid stacked LS; old axis panel used **2c**/**3c**; dropped for stability picks |
+| **f** `combined_form2` | form2 | Stacked $C{=}OT$ + Form-2 $A$ residual |
+| **g** `probe_consensus` | consensus | Medoid + trim + average |
 
 ### Running them
 
-`tests/smoke/smoke_coupled_combos.py` defaults to `FIT_BLOCK_ORDER` ×
-`COUPLING_BLOCK_ORDER`, i.e. the competitive $3\times 8$ grid.
+`tests/smoke/smoke_coupled_combos.py` defaults to competitive fits ×
+competitive lettered couplings.
 
-- `--include-experimental` appends `FIT_BLOCK_EXPERIMENTAL` — **fits
-  only**.
-- Experimental **couplings** are never added automatically. You must
-  name them:
-  `--couplings soft_perm struct_T em_bridge` (add the competitive ones
-  back explicitly if you also want them in the same run).
+- `--include-experimental` appends experimental **fits**.
+- Extra couplings: name them explicitly (`--couplings stacked_pinv …`).
 
-Full regime table: [coupling blocks — regime guide](coupling_blocks.md#regime-guide-paired-with-fits-1-3).
-Math: [fit_blocks.md](fit_blocks.md), [coupling_blocks.md](coupling_blocks.md).
+---
+
+## Written off (screened; not returning)
+
+| Key | Kind | Why |
+|-----|------|-----|
+| `joint` | fit | $\approx 0.96$–$1.7$ on mild with every coupling |
+| `cpd_cyclic` | fit | Same CP objective, worse numerics ($\ge 1.58$) |
+| `form2_mm` | fit | Fixed-$T$ PG failure; slow; successor is future `form2_gn` |
+| **e** `manifold_pg` | coupling | Worst competitive-letter cell on mild (**2e** $\approx 0.26$) |
+| `soft_perm` | coupling | Means $2$–$3\times$ worse than **h**; no win |
+| `struct_T` | coupling | Never best; extra knobs; `lambda_A` collision |
+| `em_bridge` | coupling | Slow; breaks under extrap |
+
+Code may still import these for old checkpoints / smoke; do not put them
+on panels or call them experimental.
+
+---
+
+## Future (not implemented / successors)
+
+| Sketch | Axis | Idea |
+|--------|------|------|
+| `form2_gn` | fit | Joint Gauss–Newton on Form-2 objective in $(O,T)$ |
+| `prox_schedule` | fit | Annealed proximal ALS (salvage path for `joint`) |
+| `two_phase` | fit | Pure ALS then hard Form-2 / BCD switch |
+| pair-consensus | coupling | Align labels from same-time $M^{(n,n')}$ + sync |
+
+See [fit_blocks — future](fit_blocks.md#ranked-future-fit-ideas),
+[coupling_blocks — future](coupling_blocks.md#ranked-future-coupling-ideas).
 
 ---
 
@@ -273,21 +302,29 @@ Math: [fit_blocks.md](fit_blocks.md), [coupling_blocks.md](coupling_blocks.md).
 | `CoupledCPD` | **1** `cpd_als` | **a** `soft_probe` | `1a — als/soft` |
 | `Coupled_ALS_NNLS_CPD` | **1** `cpd_als` | **b** `stacked_nnls` | `1b — als/nnls` |
 | `Structured_BCD_CPD` | **2** `hybrid` | **b** `stacked_nnls` | `2b — struct/nnls` |
-| *(registry)* | **2** `hybrid` | **c** `stacked_pinv` | `2c — struct/pinv` |
-| *(registry)* | **3** `cpd_als_extrap` | **c** `stacked_pinv` | `3c — extrap/pinv` |
-| `PINV_BCD_CPD` | `bcd` *(exp)* | `stacked_pinv` | *(experimental)* |
-| `NNLS_BCD_CPD` | `bcd` *(exp)* | `stacked_nnls` | *(experimental)* |
-| `Mirror_BCD_CPD` | `bcd` *(exp)* | `stacked_mirror` | *(experimental)* |
+| *(registry)* | **2** `hybrid` | **d** `stacked_mirror` | `2d — struct/mirror` |
+| *(registry)* | **3** `cpd_als_extrap` | **b** / **h** | `3b` / `3h` |
+| *(registry)* | **4** `sync_cpd` | **b** / **h** | `4b` / `4h` |
+| `PINV_BCD_CPD` | `bcd` *(exp)* | `stacked_pinv` | *(experimental fit)* |
+| `NNLS_BCD_CPD` | `bcd` *(exp)* | `stacked_nnls` | *(experimental fit)* |
+| `Mirror_BCD_CPD` | `bcd` *(exp)* | `stacked_mirror` | *(experimental fit)* |
 | `UncoupledCPD` | *(standalone)* | — | `Uncoupled` |
 | `BaumWelch` | *(standalone)* | — | `BW_multistream` |
+| `STDecode` | *(standalone)* | — | same-time decode |
 
-### Competitive combo matrix
+### Overnight panel vs full letter grid
 
-|  | **a** soft | **b** nnls | **c** pinv | **d** mirror | **e** manifold | **f** form2 | **g** consensus | **h** perm_joint |
-|--|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **1** als | **1a** Coupled | **1b** ALS+NNLS | **1c** | **1d** | **1e** | **1f** | **1g** | **1h** |
-| **2** struct | **2a** | **2b** Structured | **2c** | **2d** | **2e** | **2f** | **2g** | **2h** |
-| **3** extrap | **3a** | **3b** | **3c** | **3d** | **3e** | **3f** | **3g** | **3h** |
+Overnight runs only **a / b / d / h** with fits **1–4** (plus Uncoupled).
+Other letters remain constructible; **e** is written off.
+
+|  | **a** soft | **b** nnls | **d** mirror | **h** perm_joint |
+|--|:---:|:---:|:---:|:---:|
+| **1** als | **1a** ✓ | **1b** ✓ | 1d | **1h** ✓ |
+| **2** struct | 2a | **2b** ✓ | **2d** ✓ | 2h |
+| **3** extrap | 3a | **3b** ✓ | 3d | **3h** ✓ |
+| **4** sync | 4a | **4b** ✓ | 4d | **4h** ✓ |
+
+✓ = on `THESIS_CP_METHODS` overnight panel.
 
 ---
 
@@ -296,28 +333,28 @@ Math: [fit_blocks.md](fit_blocks.md), [coupling_blocks.md](coupling_blocks.md).
 ```text
 hmm_lib/solvers/coupled/
 ├── fit/
-│   ├── cpd_als.py            # 1  (frozen)
-│   ├── hybrid.py             # 2  struct
-│   ├── cpd_als_extrap.py     # 3  extrap
-│   ├── sync_cpd.py           # 4  sync
+│   ├── cpd_als.py            # 1  competitive (frozen)
+│   ├── hybrid.py             # 2  competitive (struct)
+│   ├── cpd_als_extrap.py     # 3  competitive (extrap)
+│   ├── sync_cpd.py           # 4  competitive (sync)
 │   ├── cpd_als_delay.py      # experimental
 │   ├── bcd.py                # experimental
-│   ├── joint.py              # experimental
 │   ├── moment_em.py          # experimental
-│   ├── cpd_cyclic.py         # experimental
-│   └── form2_mm.py           # experimental
+│   ├── joint.py              # written off
+│   ├── cpd_cyclic.py         # written off
+│   └── form2_mm.py           # written off
 └── coupling/
-    ├── soft_probe.py         # a  (frozen)
-    ├── stacked_nnls.py       # b
-    ├── stacked_pinv.py       # c
-    ├── stacked_mirror.py     # d
-    ├── manifold_pg.py        # e
-    ├── combined_form2.py     # f
-    ├── consensus.py          # g
-    ├── perm_joint.py         # h
-    ├── soft_perm.py          # experimental
-    ├── struct_T.py           # experimental
-    └── em_bridge.py          # experimental
+    ├── soft_probe.py         # a  competitive (frozen)
+    ├── stacked_nnls.py       # b  competitive
+    ├── stacked_mirror.py     # d  competitive
+    ├── perm_joint.py         # h  competitive
+    ├── stacked_pinv.py       # c  experimental
+    ├── combined_form2.py     # f  experimental
+    ├── consensus.py          # g  experimental
+    ├── manifold_pg.py        # e  written off
+    ├── soft_perm.py          # written off
+    ├── struct_T.py           # written off
+    └── em_bridge.py          # written off
 ```
 
 ### Driver loop
@@ -336,15 +373,13 @@ Medians over 5 runs from `tests/output/data/analysis/coupled_combo_mild.json`.
 
 | Regime | Best combo | Comment |
 |--------|------------|---------|
-| Mild panel overall | **3h** $0.0144$ ≈ **1h** $0.0145$ | `perm_joint` tops every fit row; **3g** $0.0172$ has the best mean |
+| Mild panel overall | **3h** $0.0144$ ≈ **1h** $0.0145$ | `perm_joint` tops every fit row |
 | Among fit **1** | **1h**, then **1b** $0.0266$ | **1b** is the best *stacked* pairing |
-| Among fit **2** | **2h** $0.0155$, then **2c** $0.0310$ | **2a** $0.0386$ is fifth, not a podium cell |
-| Among fit **3** | **3h** $0.0144$, then **3g** $0.0172$ | **b**–**e** all $\approx 0.0176$ |
+| Among fit **2** | **2h** $0.0155$, then **2c** $0.0310$ | Overnight prefers **2b**/**2d** (stability) |
+| Among fit **3** | **3h** $0.0144$ | Overnight prefers **3b**/**3h** |
 
-Promising overnight panel: `Uncoupled`, **`1a`**, **`1b`**, **`2c`**,
-**`3c`** — chosen for coverage and stability, not purely by mild median
-(**1a** is the paper baseline, and the panel deliberately avoids the
-slow **h** column).
+Overnight panel: `Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h`
+(**1a** = paper baseline; **4\*** = sync; stability picks for fits **2**/**3**).
 
 ---
 

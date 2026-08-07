@@ -127,7 +127,8 @@ def run(args: argparse.Namespace) -> tuple[Dict[str, np.ndarray], Dict[str, np.n
         seeds = [args.seed + i for i in range(args.n_trials)]
 
     if args.perm_method is None:
-        perm_method = "brute" if args.K <= 6 else "qap"
+        from tests.common.sweep_common import default_perm_method
+        perm_method = default_perm_method(args.K)
     else:
         perm_method = args.perm_method
 

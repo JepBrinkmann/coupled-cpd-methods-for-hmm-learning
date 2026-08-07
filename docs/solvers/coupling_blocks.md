@@ -10,6 +10,24 @@ Parent: [combo taxonomy](combo_taxonomy.md). Matching:
 
 ---
 
+## Status (read this first)
+
+| Status | Blocks |
+|--------|--------|
+| **Competitive** | **a** `soft`, **b** `nnls`, **d** `mirror`, **h** `perm_joint` |
+| **Experimental** | **c** `pinv`, **f** `form2`, **g** `consensus` |
+| **Written off** | **e** `manifold`, `soft_perm`, `struct_T`, `em_bridge` |
+| **Future** | pair-consensus on $M$, … |
+
+Overnight panel uses **a**/**b**/**d**/**h** only (see combo taxonomy).
+**Experimental** ≠ written off: experimental may return; written off will
+not as primary methods.
+
+Sections below are ordered **competitive → experimental → written off →
+future**.
+
+---
+
 ## Shared setup
 
 After a fit step, every channel has emissions $O^{(n)}\in\mathbb{R}^{D\times K}$
@@ -43,10 +61,12 @@ Every applied permutation is also accumulated into `state.channel_Pi`
 practice only fit **3** `extrap` — can bring those caches into the new
 labelling on the next step.
 
-**Letters here are taxonomy v2**: **a**–**h** with **h** = `perm_joint`.
-`soft_perm`, `struct_T`, and `em_bridge` are **experimental** and carry
-no letter, even though v1 gave them **h**, **i**, and **k**. An archived
-combo id from that era does not mean what the same string means now.
+**Letters here are taxonomy v2**: competitive **a**, **b**, **d**, **h**
+(`perm_joint`). Experimental lettered couplings: **c**, **f**, **g**.
+**Written off:** **e** `manifold`, plus unlettered `soft_perm`,
+`struct_T`, `em_bridge` (v1 letters **h**/**i**/**k** — do not confuse
+with current **h**). An archived combo id from that era does not mean
+what the same string means now.
 
 ### Stacked system (**b**–**f**, **h**)
 
@@ -101,7 +121,9 @@ w=\frac{\lambda_T}{1+\lambda_T}.
 
 ---
 
-## a — `soft_probe` (short: `soft`)
+## Competitive couplings
+
+## a — `soft_probe` (short: `soft`) — competitive
 
 **Idea.** Do **not** solve a joint stacked LS. Average soft per-channel
 probes with momentum toward the previous shared $T$.
@@ -156,7 +178,7 @@ at large $K$ when probes disagree.
 
 ---
 
-## b — `stacked_nnls` (short: `nnls`)
+## b — `stacked_nnls` (short: `nnls`) — competitive
 
 **Idea.** Hard shared $T$: solve the stacked LS with **nonnegativity**
 column by column (NNLS), then project to stochastic columns.
@@ -207,46 +229,7 @@ $\gamma$, so in **3b** one number drives both.
 
 ---
 
-## c — `stacked_pinv` (short: `pinv`)
-
-**Idea.** Closed-form stacked least squares via the Moore–Penrose
-pseudoinverse — fastest hard coupler, no nonnegativity in the LS step.
-
-**Update**
-
-```math
-\begin{aligned}
-&\text{align as above},
-\\
-T
-&\leftarrow
-O_{\mathrm{stack}}^{+}
-C_{\mathrm{stack}}
-=
-\mathrm{pinv}(O_{\mathrm{stack}})\, C_{\mathrm{stack}},
-\\
-T
-&\leftarrow
-\psi\bigl(\mathrm{shrink}_{\lambda_T}(T)\bigr),
-\\
-&\text{revive near-zero columns if }\texttt{min\_col\_sum}>0.
-\end{aligned}
-```
-
-**Interpretation.** Exact minimizer of the unconstrained Frobenius
-problem $\min_T\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_{F}$. Negative
-entries are fixed only by $\psi$. Can be fragile when emissions overlap
-(poorly conditioned $O_{\mathrm{stack}}$).
-
-**Legacy.** `PINV_BCD_CPD` = `bcd+stacked_pinv` *(experimental — no
-competitive ID)*. The **v2** IDs **2c** / **3c** are struct/pinv and
-extrap/pinv, **not** PINV_BCD.
-
-**Code.** `stacked_pinv.py`
-
----
-
-## d — `stacked_mirror` (short: `mirror`)
+## d — `stacked_mirror` (short: `mirror`) — competitive
 
 **Idea.** Mix a stacked LS proposal with a **mirror-descent**
 (exponentiated-gradient) step on the probability simplex, so updates
@@ -310,49 +293,106 @@ the previous coupling step, not around $T_{\mathrm{LS}}$.
 
 ---
 
-## e — `manifold_pg` (short: `manifold`)
+## h — `perm_joint` (short: `perm_joint`) — competitive
 
-**Idea.** Projected gradient descent on the **product of simplices**
-(column-stochastic manifold): a few Euclidean gradient steps on the
-stacked LS loss, each followed by $\psi$.
+**Idea.** Alternate hard per-channel $T$-probe alignment onto the current
+shared $T$ with stacked NNLS (`md_inner` rounds). Approximates a joint
+objective over labelling and $T$ without soft permutations.
+
+**Target (schematic)**
+
+```math
+\min_{T,\{P_n\}}
+\sum_{n=1}^{N}
+\bigl\|
+C^{(n)} - O^{(n)}\, P_n T P_n^{\mathsf T}
+\bigr\|_F^{2}
+\quad(+\;\psi\text{ on }T).
+```
+
+In code, $P_n$ is applied to factors $(A,O,C)$ so that after alignment the
+stacked problem is ordinary $C\approx O T$ in a common labelling.
+
+**Update (repeat $n_{\mathrm{inner}}=\max(2,\,\texttt{md\_inner}+1)$)**
+
+```math
+\begin{aligned}
+T^{(n)}
+&\leftarrow
+\psi\bigl(\mathrm{pinv}(O^{(n)})\, C^{(n)}\bigr),
+\\
+&\text{hard-align each }T^{(n)}\text{ onto current shared }T
+\text{ (permute }A,O,C\text{)},
+\\
+T
+&\leftarrow
+\psi\bigl(
+\mathrm{NNLS}(O_{\mathrm{stack}},\, C_{\mathrm{stack}})
+\bigr).
+\end{aligned}
+```
+
+Then $\lambda_T$ shrink, column revive, $\pi\leftarrow\mathrm{stationary}(T)$.
+
+`make_named_solver` sets `md_inner=2` whenever the coupling is
+`perm_joint`, giving $n_{\mathrm{inner}}=3$ align/NNLS rounds per outer
+step. That is the cost: **h** is the slowest competitive coupler
+($3$–$6\,\mathrm{s}$ on mild vs $\sim 2.4\,\mathrm{s}$ for **c**).
+
+**Mild (measured).** Best or joint-best cell under every competitive
+fit: **1h** $0.0145$, **2h** $0.0155$, **3h** $0.0144$. Under fit **2**
+it is clearly ahead of the rest of the row.
+
+**What not to do.** Soft-warp emissions instead of hard $P_n$ on probes
+(see `soft_perm` failures). One global $P$ for all channels is also
+wrong — still one $P_n$ per channel (see [alignment notes](#alignment-notes-shared-variables-only)).
+
+**Code.** `perm_joint.py`
+
+---
+
+## Experimental couplings
+
+## c — `stacked_pinv` (short: `pinv`) — **experimental**
+
+**Idea.** Closed-form stacked least squares via the Moore–Penrose
+pseudoinverse — fastest hard coupler, no nonnegativity in the LS step.
 
 **Update**
 
 ```math
 \begin{aligned}
-T &\leftarrow T_{\mathrm{prev}},
-\\
-\text{for }i=1,\ldots,n_{\mathrm{inner}}:&\quad
-\begin{aligned}
-\nabla_T
-&=
-- O_{\mathrm{stack}}^{\top}
-(C_{\mathrm{stack}} - O_{\mathrm{stack}} T),
+&\text{align as above},
 \\
 T
 &\leftarrow
-\psi(T - \eta\, \nabla_T),
-\end{aligned}
+O_{\mathrm{stack}}^{+}
+C_{\mathrm{stack}}
+=
+\mathrm{pinv}(O_{\mathrm{stack}})\, C_{\mathrm{stack}},
 \\
 T
 &\leftarrow
-\mathrm{shrink}_{\lambda_T}(T).
+\psi\bigl(\mathrm{shrink}_{\lambda_T}(T)\bigr),
+\\
+&\text{revive near-zero columns if }\texttt{min\_col\_sum}>0.
 \end{aligned}
 ```
 
-Step size $\eta=\texttt{md\_step\_T}$ (fallback $0.1$).
+**Interpretation.** Exact minimizer of the unconstrained Frobenius
+problem $\min_T\|C_{\mathrm{stack}}-O_{\mathrm{stack}}T\|_{F}$. Negative
+entries are fixed only by $\psi$. Can be fragile when emissions overlap
+(poorly conditioned $O_{\mathrm{stack}}$).
 
-**Interpretation.** Unlike **c**, never forms an unconstrained
-pseudoinverse solution; unlike **d**, uses projected Euclidean steps
-rather than mirror (multiplicative) geometry. Columns are coupled
-through the shared residual but projected **independently** per column
-(product manifold, not a joint Birkhoff-type constraint).
+**Legacy.** `PINV_BCD_CPD` = `bcd+stacked_pinv` *(experimental — no
+competitive ID)*. The **v2** IDs **2c** / **3c** are struct/pinv and
+extrap/pinv, **not** PINV_BCD.
 
-**Code.** `manifold_pg.py`
+**Code.** `stacked_pinv.py`
 
 ---
 
-## f — `combined_form2` (short: `form2`)
+## f — `combined_form2` (short: `form2`) — **experimental**
 
 **Idea.** Use **both** mode-3-style $C\approx OT$ **and** mode-1-style
 $A\approx\mathrm{Form2}(O,T,\pi)$ to define one $T$. Warm-start with
@@ -425,7 +465,7 @@ stacked variant under all three competitive fits ($0.019$–$0.042$).
 
 ---
 
-## g — `probe_consensus` (short: `consensus`) — **implemented**
+## g — `probe_consensus` (short: `consensus`) — **experimental**
 
 **Idea.** Robust soft coupling that **skips stacked LS**. Work only with
 shared-$T$ probes (never emissions). Medoid-align, trim outlier
@@ -495,7 +535,58 @@ differ per channel and are never a matching signal.
 
 ---
 
-## `soft_perm` — **experimental**
+## Written-off couplings
+
+## e — `manifold_pg` (short: `manifold`) — **written off**
+
+**Written off.** Worst lettered cell on mild under fit **2** (**2e**
+$\approx 0.26$); no regime where it beat **b**/**d**/**h**.
+
+**Idea.** Projected gradient descent on the **product of simplices**
+(column-stochastic manifold): a few Euclidean gradient steps on the
+stacked LS loss, each followed by $\psi$.
+
+**Update**
+
+```math
+\begin{aligned}
+T &\leftarrow T_{\mathrm{prev}},
+\\
+\text{for }i=1,\ldots,n_{\mathrm{inner}}:&\quad
+\begin{aligned}
+\nabla_T
+&=
+- O_{\mathrm{stack}}^{\top}
+(C_{\mathrm{stack}} - O_{\mathrm{stack}} T),
+\\
+T
+&\leftarrow
+\psi(T - \eta\, \nabla_T),
+\end{aligned}
+\\
+T
+&\leftarrow
+\mathrm{shrink}_{\lambda_T}(T).
+\end{aligned}
+```
+
+Step size $\eta=\texttt{md\_step\_T}$ (fallback $0.1$).
+
+**Interpretation.** Unlike **c**, never forms an unconstrained
+pseudoinverse solution; unlike **d**, uses projected Euclidean steps
+rather than mirror (multiplicative) geometry. Columns are coupled
+through the shared residual but projected **independently** per column
+(product manifold, not a joint Birkhoff-type constraint).
+
+**Code.** `manifold_pg.py`
+
+---
+
+## `soft_perm` — **written off**
+
+**Written off.** Medians can look like **h**, but means are $2$–$3\times$
+worse; soft floor produces occasional blow-ups. Not returning as a
+primary coupler.
 
 > **Not taxonomy h.** Coupling **h** is
 > [`perm_joint`](#h--perm_joint-short-perm_joint--competitive).
@@ -622,7 +713,10 @@ $T_{\mathrm{ref}}$ when $\rho>0$.
 
 ---
 
-## `struct_T` — **experimental**
+## `struct_T` — **written off**
+
+**Written off.** Never best on mild; extra knobs (`lambda_A` collision
+with fit `joint` / **f**). Not returning as a primary coupler.
 
 **Idea.** After hard probe alignment and stacked-NNLS warm start, refine
 $T$ by projected gradient with stationarity and stickiness **inside** the
@@ -702,7 +796,10 @@ penalty in the PG objective.
 
 ---
 
-## `em_bridge` — **experimental**
+## `em_bridge` — **written off**
+
+**Written off.** Slow ($17$–$40\,\mathrm{s}$/trial); collapses under
+extrap (**3**); no win over stacked / **h** under **1**/**2**.
 
 **Idea.** JPT-only local-triple EM for shared $T$: Form-2 soft joint
 posteriors aggregated across channels, then M-step column normalisation.
@@ -797,64 +894,6 @@ on $D^{3}$ bins, not on time indices.
 
 ---
 
-## h — `perm_joint` (short: `perm_joint`) — competitive
-
-**Idea.** Alternate hard per-channel $T$-probe alignment onto the current
-shared $T$ with stacked NNLS (`md_inner` rounds). Approximates a joint
-objective over labelling and $T$ without soft permutations.
-
-**Target (schematic)**
-
-```math
-\min_{T,\{P_n\}}
-\sum_{n=1}^{N}
-\bigl\|
-C^{(n)} - O^{(n)}\, P_n T P_n^{\mathsf T}
-\bigr\|_F^{2}
-\quad(+\;\psi\text{ on }T).
-```
-
-In code, $P_n$ is applied to factors $(A,O,C)$ so that after alignment the
-stacked problem is ordinary $C\approx O T$ in a common labelling.
-
-**Update (repeat $n_{\mathrm{inner}}=\max(2,\,\texttt{md\_inner}+1)$)**
-
-```math
-\begin{aligned}
-T^{(n)}
-&\leftarrow
-\psi\bigl(\mathrm{pinv}(O^{(n)})\, C^{(n)}\bigr),
-\\
-&\text{hard-align each }T^{(n)}\text{ onto current shared }T
-\text{ (permute }A,O,C\text{)},
-\\
-T
-&\leftarrow
-\psi\bigl(
-\mathrm{NNLS}(O_{\mathrm{stack}},\, C_{\mathrm{stack}})
-\bigr).
-\end{aligned}
-```
-
-Then $\lambda_T$ shrink, column revive, $\pi\leftarrow\mathrm{stationary}(T)$.
-
-`make_named_solver` sets `md_inner=2` whenever the coupling is
-`perm_joint`, giving $n_{\mathrm{inner}}=3$ align/NNLS rounds per outer
-step. That is the cost: **h** is the slowest competitive coupler
-($3$–$6\,\mathrm{s}$ on mild vs $\sim 2.4\,\mathrm{s}$ for **c**).
-
-**Mild (measured).** Best or joint-best cell under every competitive
-fit: **1h** $0.0145$, **2h** $0.0155$, **3h** $0.0144$. Under fit **2**
-it is clearly ahead of the rest of the row.
-
-**What not to do.** Soft-warp emissions instead of hard $P_n$ on probes
-(see `soft_perm` failures). One global $P$ for all channels is also
-wrong — still one $P_n$ per channel (see [alignment notes](#alignment-notes-shared-variables-only)).
-
-**Code.** `perm_joint.py`
-
----
-
 ## Alignment notes (shared variables only)
 
 Cross-channel labelling **must** use shared objects ($T$ probes and/or
@@ -919,51 +958,47 @@ only), from `tests/output/data/analysis/coupled_combo_mild.json`:
 | **f** form2 | **1** $0.035$, **2** $0.042$, **3** $0.019$ | Asymmetric / sticky $T$ where $A\leftrightarrow T$ consistency matters; free $A$ (**1**, sometimes **2**) | $A$ already Form-2-tied or garbage ($\lambda_A$ fights data); last stacked variant in all three rows |
 | **g** consensus | **1** $0.070$, **2** $0.036$, **3** $0.017$ | Large / heterogeneous $N$; channel SNR mismatch; label chaos | Small equal $N$ (nothing to trim); **1g** is well behind **1b**/**1c** |
 | **h** perm_joint | **1** $0.0145$, **2** $0.0155$, **3** $0.0144$ | Best median under all three fits; labelling is the bottleneck; drifting labels | Slowest competitive coupler; **1h** has a fat tail (mean $0.032$ vs median $0.015$) |
-| soft_perm *(exp)* | **1** $0.0145$, **2** $0.024$, **3** $0.0144$ | Mid $K$ (esp. $5$–$7$ enum); early iters with near-tie permutations | Medians look like **h**, but means are $2$–$3\times$ worse (**2** mean $0.081$) — the $10\,\%$ soft floor produces occasional bad runs |
-| struct_T *(exp)* | **1** $0.032$, **2** $0.034$, **3** $0.026$ | **Sticky** generators (diag-dominant $T$); small $m$ / high $\varepsilon$ needing $\|T-I\|$ + stationarity priors | Non-sticky / cyclic $T$; wrong $\lambda_{\mathrm{stick}}$ / $\lambda_{\mathrm{stat}}$; never best anywhere |
-| em_bridge *(exp)* | **1** $0.016$, **2** $0.017$, **3** $0.154$ | Local-triple likelihood refinement after a good init; EM-flavoured fits | Extrapolated ALS (**3**) fighting stale $Z$; $17$–$40\,\mathrm{s}$ per trial; model misspec vs full-path BW |
+| soft_perm *(written off)* | **1** $0.0145$, **2** $0.024$, **3** $0.0144$ | Mid $K$ (esp. $5$–$7$ enum); early iters with near-tie permutations | Medians look like **h**, but means are $2$–$3\times$ worse (**2** mean $0.081$) — the $10\,\%$ soft floor produces occasional bad runs |
+| struct_T *(written off)* | **1** $0.032$, **2** $0.034$, **3** $0.026$ | **Sticky** generators (diag-dominant $T$); small $m$ / high $\varepsilon$ needing $\|T-I\|$ + stationarity priors | Non-sticky / cyclic $T$; wrong $\lambda_{\mathrm{stick}}$ / $\lambda_{\mathrm{stat}}$; never best anywhere |
+| em_bridge *(written off)* | **1** $0.016$, **2** $0.017$, **3** $0.154$ | Local-triple likelihood refinement after a good init; EM-flavoured fits | Extrapolated ALS (**3**) fighting stale $Z$; $17$–$40\,\mathrm{s}$ per trial; model misspec vs full-path BW |
 
-**Caveat on the experimental rows.** `soft_perm`, `struct_T`, and
+**Caveat on the written-off rows.** `soft_perm`, `struct_T`, and
 `em_bridge` are not in `COUPLING_BLOCK_ORDER`, so
 `tests/smoke/smoke_coupled_combos.py` only runs them when you pass them
 explicitly via `--couplings` (`--include-experimental` adds experimental
-*fits* only). The numbers above come from runs that did exactly that.
+*fits* only — not these). The numbers above come from runs that did
+exactly that.
 
-### Revisit first off the mild overnight panel
+### Experimental couplings worth targeted stress (not overnight)
 
-These are the couplings whose inductive bias is **under-tested** on mild
-data — worth targeted sweeps before writing them off:
+These inductive biases are **under-tested** on mild data — keep them
+experimental, not written off:
 
 | Coupling | HMM / experiment knob to stress | Why |
 |----------|--------------------------------|-----|
 | **g** consensus | ↑ $N$, heterogeneous channel SNR / $\varepsilon$ per stream | Trims outliers that soft (**a**) and stacked (**b–f**) cannot |
-| **h** perm_joint | ↑ $K$ (QAP), harder label drift | Alternating hard $\{P_n\}$ + NNLS when alignment, not LS, is the failure mode |
-| soft_perm *(exp)* | Mid $K$ ($5$–$7$), high early permutation ambiguity | Soft $PTP^{\mathsf T}$ orbit should matter before annealing to hard |
-| struct_T *(exp)* | Sticky $T$ (large diag), ↓ $m$ or ↑ $\varepsilon$ | In-loss stickiness + stationarity is a prior, invisible when data already identify $T$ |
+| **c** pinv | High spread / large $D$; speed vs NNLS | Old axis-panel pick; dropped for stability |
 | **f** form2 | Strongly asymmetric / non-symmetric $T$; fits with free $A$ (**1**) | Combined $A$ residual only pays when $C=OT$ under-identifies |
-| **d** / **e** | Overlapping emissions (↓ spread), noisier stack | Simplex geometry / small PG steps vs brittle one-shot **c** |
-| em_bridge *(exp)* | After warm start from **1b**/**3c**; compare to BW on short triples | Local-triple M-step — not a drop-in for cold **3** |
 
-Lower priority to reopen on harder regimes (already well represented by
-neighbours on mild): **a** (dominated whenever the stack is healthy),
-**b**/**c** (baseline hard LS — keep in panel), `soft_perm` under **3**
-once labels are easy (its medians already tie **h** while its means do
-not).
+**h** (perm_joint) and **d** (mirror) are already on the overnight panel.
+Do **not** reopen written-off `soft_perm` / `struct_T` / `em_bridge` /
+**e** as primary methods.
 
 ---
 
 ## Ranked future coupling ideas
 
-All five historical sketches shipped; competitive survivors are **a–h**.
-Demoted blocks stay constructible. The v1 letters below are **dead** —
-they are listed only to decode archived sweep keys:
+All historical sketches shipped. Competitive survivors: **a**, **b**,
+**d**, **h**. Experimental letters **c**, **f**, **g** may return.
+Written-off blocks stay constructible for ablation only. The v1 letters
+below are **dead** — listed only to decode archived sweep keys:
 
 | v1 letter | Name | v2 status |
 |-----------|------|-----------|
-| **h** | `soft_perm` | **experimental**, no letter (the letter **h** was reassigned) |
-| **i** | `struct_T` | **experimental**, no letter |
+| **h** | `soft_perm` | **written off**, no letter (the letter **h** was reassigned) |
+| **i** | `struct_T` | **written off**, no letter |
 | **j** | `prev_T_anchor` | shipped as `align_reference="prev_T"`, not a block |
-| **k** | `em_bridge` | **experimental**, no letter |
+| **k** | `em_bridge` | **written off**, no letter |
 | **l** | `perm_joint` | competitive **h** |
 
 Because **h** moved from `soft_perm` to `perm_joint`, a stored key like
@@ -1022,9 +1057,9 @@ about *structure*, not about hyperparameters.
 | **f** form2 | stacked $O,C$ **and** $A$ | NNLS warm start + combined grad |
 | **g** consensus | $O,C$ → $T$-probes only | trimmed mean of medoid-aligned probes |
 | **h** perm_joint | $O,C$ + shared $T$ | alternate hard $\{P_n\}$ + NNLS |
-| `soft_perm` *(exp)* | $O,C$ + $T_{\mathrm{prev}}$ | soft orbit average + NNLS blend |
-| `struct_T` *(exp)* | stacked $O,C$ | NNLS + PG with stickiness / stationarity |
-| `em_bridge` *(exp)* | JPTs + $O,T,\pi$ | local-triple soft-count M-step |
+| `soft_perm` *(written off)* | $O,C$ + $T_{\mathrm{prev}}$ | soft orbit average + NNLS blend |
+| `struct_T` *(written off)* | stacked $O,C$ | NNLS + PG with stickiness / stationarity |
+| `em_bridge` *(written off)* | JPTs + $O,T,\pi$ | local-triple soft-count M-step |
 
 Since every fit block writes $A,O,C$, there is **no** separate
 “NNLS on factors” vs “NNLS on $(O,\hat C)$” method — only how $T$ is

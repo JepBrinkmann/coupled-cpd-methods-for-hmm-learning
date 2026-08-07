@@ -49,6 +49,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_TOL,
     add_jpt_cache_cli_args,
     default_data_dir, default_output_dir,
+    default_perm_method,
     jpt_cache_kwargs_from_args,
     make_problem,
 )
@@ -119,11 +120,18 @@ def parse_args() -> argparse.Namespace:
 
 
 def _solver_kwargs(fit: str, coupling: str, args: argparse.Namespace, K: int, seed: int) -> dict:
+    # CLI default ``brute`` means the sweep policy (brute through
+    # DEFAULT_PERM_BRUTE_MAX_K); explicit qap/hungarian/spectral are honored.
+    perm = (
+        default_perm_method(K)
+        if args.perm_method == "brute"
+        else args.perm_method
+    )
     kw = dict(
         K=K,
         max_iter=args.max_iter,
         tol=args.tol,
-        perm_method=args.perm_method if K <= 6 else "qap",
+        perm_method=perm,
         align_reference=args.align_reference,
         store_jpt_recon_history=False,
         verbose=False,
@@ -150,7 +158,12 @@ def run_cell(
     t0 = time.perf_counter()
     res = sol.fit(jpts)
     elapsed = time.perf_counter() - t0
-    aligned = align_fit_result(res, hmm, method=args.perm_method if hmm.K <= 6 else "qap")
+    perm = (
+        default_perm_method(hmm.K)
+        if args.perm_method == "brute"
+        else args.perm_method
+    )
+    aligned = align_fit_result(res, hmm, method=perm)
     err = float(hmm_error(hmm, aligned)["total"])
     return err, elapsed
 

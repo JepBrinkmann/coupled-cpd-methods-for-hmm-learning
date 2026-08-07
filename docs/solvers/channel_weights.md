@@ -20,7 +20,7 @@ Fit blocks still update each channel independently.  Channel weights act
 |----------|-------------------|
 | **a** `soft_probe` | Weighted mean of \(T\)-probes |
 | **b**–**f**, **h** stacked / `perm_joint` | \(\sqrt{w_n}\)-scaled row blocks so stacked LS matches \(\sum_n w_n\|C^{(n)}-O^{(n)}T\|_F^2\) |
-| `soft_perm`, `struct_T`, `em_bridge` *(exp)* | Same stacked / soft aggregation hooks |
+| `soft_perm`, `struct_T`, `em_bridge` *(written off)* | Same stacked / soft aggregation hooks |
 | **g** `probe_consensus` | **Unused** — hard inlier trim, not a soft/stacked average |
 
 So enabling weights on **g** is a no-op (sanity check in the panel).

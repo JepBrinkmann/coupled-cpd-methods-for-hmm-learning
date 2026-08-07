@@ -102,8 +102,10 @@ pure relabelling of $`T_{\mathrm{ref}}`$.
 When channel estimates $\hat T^{(n)}$ only approximately agree (typical
 after independent CP-ALS probes), single-start FAQ can land in local
 minima. Multi-start (`n_init=16` default) improves agreement with brute
-at still millisecond cost. Optional SciPy `2opt` refine after FAQ also
-helps.
+at still millisecond cost. The shared support-size ladder runs first; if
+it does not early-accept, FAQ is **warm-started** from the ladder's best
+perm (extra SciPy `P0`) in addition to barycenter + randomized restarts.
+Optional SciPy `2opt` refine after FAQ also helps.
 
 ### spectral
 
@@ -115,11 +117,10 @@ more reliable approximate default.
 
 Every library solver defaults to `perm_method="brute"` — there is no
 `None` sentinel and no size-based auto-switch in `hmm_lib`. The
-**`brute` for $K\le 6$, `qap` for $K\ge 7$** rule lives in the sweep
-harnesses (`tests/common/sweep_common.py`), which accept
-`perm_method=None` and fill it in before constructing solvers. Pass an
-explicit method when calling solvers directly at $K\ge 7$; otherwise you
-get $K!$ enumeration.
+**`brute` for $K\le$ `DEFAULT_PERM_BRUTE_MAX_K` (8), `qap` beyond** rule
+lives in the sweep harnesses (`tests.common.sweep_common.default_perm_method`).
+Pass an explicit method when calling solvers directly at large $K$;
+otherwise you get $K!$ enumeration.
 
 ---
 

@@ -43,15 +43,31 @@ still use PNG fallback until they grow JSON logs.
 
 ## Standard CP sweeps
 
-Default panel uses taxonomy IDs from combo stability screen
-(`Uncoupled`, `1a`, `1b`, `1h`, `2b`, `2h`, `3b`, `3h`; `1a` always kept).
-Override with `THESIS_CP_METHODS=…` or `THESIS_CP_METHODS=promising`.
-Overnight sets `export THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h`.
+**Competitive overnight panel** (stability screen + sync mild):
+
+```bash
+export THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h
+```
+
+| Fit | Combos on panel |
+|-----|-----------------|
+| **1** als | `1a`, `1b`, `1h` |
+| **2** struct | `2b`, `2d` |
+| **3** extrap | `3b`, `3h` |
+| **4** sync | `4b`, `4h` (+ `cross_pairs` from sequences) |
+
+Plus `Uncoupled`. `1a` is always kept as the coupled baseline.
+Override with `THESIS_CP_METHODS=…`. Status of every block:
+[`docs/solvers/combo_taxonomy.md`](../docs/solvers/combo_taxonomy.md).
 
 **Isolated vs scaled** companion sweeps (`--companion-scaling scaled`):
 states and emissions run both modes overnight — see
 `tests/common/sweep_scaling.py` and
 [`docs/solvers/promising_sweep_plan.md`](../docs/solvers/promising_sweep_plan.md).
+
+Cross-channel $T$-alignment uses the support-size **ladder** (identity →
+swaps → …; exact through $K\le 8$, then QAP). See
+[`permutation_matching.md`](../docs/solvers/permutation_matching.md).
 
 Run from the **repository root** (`~/Desktop/Thesis`). Use **dots** in the module
 path, not slashes:

@@ -19,7 +19,18 @@ to use depends on context:
 
   Backends (``TRANSITION_PERM_METHODS``): ``brute``, ``hungarian`` (LAP
   heuristic), ``qap`` (FAQ), ``spectral``.
-  Default in sweeps: brute for ``K <= 6``, qap for ``K >= 7``.
+  Default in sweeps: brute for ``K <= DEFAULT_PERM_BRUTE_MAX_K`` (8),
+  qap beyond (see ``tests.common.sweep_common.default_perm_method``).
+
+  All backends share a **support-size ladder** fast path before any
+  expensive search: identity → all 2-point perms (swaps) → all 3-point
+  → … .  Early-accept when the Frobenius cost is below an adaptive
+  tolerance (typical late ALS: identity).  ``brute`` continues the
+  ladder through support ``K`` (exact).  Approximate backends cap the
+  ladder at ``APPROX_LADDER_MAX_SUPPORT`` then run FAQ / LAP / spectral
+  and keep whichever cost is better.  FAQ is **warm-started** from the
+  ladder's best perm (extra ``P0``) in addition to barycenter / random
+  restarts.
 
 * **Hard-coupled cross-channel sync (Structured_BCD / PINV_BCD)** — recover
   per-channel ``T^(n) ≈ pinv(O^(n)) C_hat^(n)`` after the O block, then
@@ -33,13 +44,19 @@ to use depends on context:
 from __future__ import annotations
 
 import numpy as np
-from itertools import permutations
-from typing import List, Tuple, Optional, Union, Sequence
+from itertools import combinations, permutations
+from typing import Iterator, List, Tuple, Optional, Union, Sequence
 from scipy.optimize import linear_sum_assignment, quadratic_assignment
 
 
 # Supported transition-alignment backends for ``align_channels_by_transition``.
 TRANSITION_PERM_METHODS = ("brute", "hungarian", "qap", "spectral")
+
+# Approximate backends (qap / hungarian / spectral) run the support-size
+# ladder only up to this many moved labels, then fall back.  Brute always
+# climbs to support K (exact).  Support 4 ⇒ C(K,4)·(4!-1) candidates
+# before FAQ — still tiny vs K! for K ≥ 7.
+APPROX_LADDER_MAX_SUPPORT = 4
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +131,131 @@ def _joint_emission_cost(
     ))
 
 
+def _iter_support_perms(K: int, support_size: int) -> Iterator[np.ndarray]:
+    """
+    Length-``K`` permutations that move exactly ``support_size`` labels.
+
+    Support 0/1 yields only the identity.  Support ``s ≥ 2`` yields every
+    non-identity permutation of every ``s``-subset (rest fixed): pairs,
+    triples, quadruples, … .
+    """
+    identity = np.arange(K, dtype=int)
+    if support_size <= 1:
+        yield identity.copy()
+        return
+    for subset in combinations(range(K), support_size):
+        for image in permutations(subset):
+            if image == subset:
+                continue
+            # Exact support: every index in the subset must move.
+            # (Avoid re-testing a transposition when climbing to triples+.)
+            if any(src == dst for src, dst in zip(subset, image)):
+                continue
+            perm = identity.copy()
+            for src, dst in zip(subset, image):
+                perm[src] = dst
+            yield perm
+
+
+def find_best_permutation_transition_ladder(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    *,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
+    max_support: Optional[int] = None,
+) -> Tuple[np.ndarray, float, bool]:
+    """
+    Support-size ladder for joint ``T`` alignment.
+
+    Stages: identity (support 0) → pairs (2) → triples (3) → … →
+    ``max_support`` (default: ``K``, i.e. exact enumeration ordered by
+    how many labels move).
+
+    When ``early_exit`` is True, return as soon as the best cost so far
+    is ``≤ rel_tol · ½(‖T_ref‖_F + ‖T_cand‖_F)``.
+
+    Returns
+    -------
+    perm : (K,) int
+    cost : float
+    accepted : bool
+        True if early-exit fired (cost under tolerance).
+    """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
+    K = int(T_ref.shape[0])
+    if max_support is None:
+        max_support = K
+    max_support = int(max(0, min(max_support, K)))
+
+    tol = _transition_accept_tol(T_ref, T_cand, rel_tol)
+    best_perm = np.arange(K, dtype=int)
+    best_cost = _transition_cost(T_ref, T_cand, best_perm)
+    if early_exit and best_cost <= tol:
+        return best_perm, best_cost, True
+
+    # Support 2, 3, …, max_support (support 1 ≡ identity, already done).
+    for support in range(2, max_support + 1):
+        for perm in _iter_support_perms(K, support):
+            cost = _transition_cost(T_ref, T_cand, perm)
+            if cost < best_cost:
+                best_cost = cost
+                best_perm = perm
+                if early_exit and best_cost <= tol:
+                    return best_perm, best_cost, True
+
+    accepted = bool(early_exit and best_cost <= tol)
+    return best_perm, best_cost, accepted
+
+
+def _ladder_then_fallback(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    fallback_perm_fn,
+    *,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
+    max_support: Optional[int] = None,
+) -> np.ndarray:
+    """
+    Shared front-end for approximate backends.
+
+    Run the support ladder (capped); return immediately on early-accept.
+    Otherwise call ``fallback_perm_fn(warm_perm=ladder_best)`` and keep
+    the lower Frobenius cost.  FAQ uses ``warm_perm`` as an extra ``P0``;
+    LAP / spectral may ignore it.
+
+    For ``K <= 6`` the ladder is exact (cap raised to ``K``) so the
+    fallback is only used when early_exit is False or the cap is tighter.
+    """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
+    K = int(T_ref.shape[0])
+    if max_support is None:
+        # Small K: finish the ladder (exact, cheap).  Large K: pairs…
+        # quadruples then FAQ / LAP / spectral.
+        max_support = K if K <= 6 else APPROX_LADDER_MAX_SUPPORT
+
+    perm, cost, accepted = find_best_permutation_transition_ladder(
+        T_ref, T_cand,
+        rel_tol=rel_tol,
+        early_exit=early_exit,
+        max_support=max_support,
+    )
+    if accepted or max_support >= K:
+        return perm
+
+    alt = np.asarray(fallback_perm_fn(warm_perm=perm), dtype=int)
+    if alt.ndim == 2:
+        # Hungarian returns a permutation matrix.
+        alt = np.argmax(alt, axis=1)
+    alt_cost = _transition_cost(T_ref, T_cand, alt)
+    if alt_cost < cost:
+        return alt
+    return perm
+
+
 # ---------------------------------------------------------------------------
 # Brute-force search
 # ---------------------------------------------------------------------------
@@ -126,65 +268,28 @@ def find_best_permutation_transition_brute(
     early_exit: bool = True,
 ) -> np.ndarray:
     """
-    Exact search over all ``K!`` joint row/column permutations of ``T``.
+    Exact joint ``T`` alignment via the support-size ladder through ``K``.
 
-    Minimises ``||T_ref - T_cand[perm][:, perm]||_F`` where the **same**
-    ``perm`` is applied to rows and columns simultaneously
-    (``T_aligned[i,j] = T_cand[perm[i], perm[j]]``).
+    Minimises ``||T_ref - T_cand[perm][:, perm]||_F`` (same ``perm`` on
+    rows and columns).  Search order::
 
-    Search order (fast path for iterative cross-channel aligns)::
+        identity → all swaps → all 3-point perms → … → all of S_K
 
-        1. identity
-        2. all single state-pair flips  (``K(K-1)/2`` transpositions)
-        3. remaining permutations
-
-    When ``early_exit`` is True (default), stop after step 1 or 2 if the
-    best cost so far is ``<= rel_tol * ½(‖T_ref‖_F + ‖T_cand‖_F)``.  That
-    threshold tracks matrix scale / convergence; late outer iterations
-    usually accept identity or a single flip and skip ``K!``.  If the
-    cheap neighbourhood is not good enough, the full enumeration still
-    returns the exact Frobenius minimiser.
+    When ``early_exit`` is True (default), stop once the best cost is
+    ``≤ rel_tol * ½(‖T_ref‖_F + ‖T_cand‖_F)``.  Late outer iterations
+    usually accept identity or a single swap and skip ``K!``.
 
     Returns
     -------
     perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
     """
-    T_ref = np.asarray(T_ref, dtype=float)
-    T_cand = np.asarray(T_cand, dtype=float)
-    K = T_ref.shape[0]
-    identity = np.arange(K, dtype=int)
-    tol = _transition_accept_tol(T_ref, T_cand, rel_tol)
-
-    best_perm = identity
-    best_cost = _transition_cost(T_ref, T_cand, best_perm)
-    if early_exit and best_cost <= tol:
-        return best_perm
-
-    evaluated = {tuple(identity)}
-    for i in range(K):
-        for j in range(i + 1, K):
-            perm = _swap_perm(identity, i, j)
-            evaluated.add(tuple(perm))
-            cost = _transition_cost(T_ref, T_cand, perm)
-            if cost < best_cost:
-                best_cost = cost
-                best_perm = perm
-                if early_exit and best_cost <= tol:
-                    return best_perm
-
-    if early_exit and best_cost <= tol:
-        return best_perm
-
-    # Full remainder — exact when the cheap neighbourhood was not enough.
-    for perm_t in permutations(range(K)):
-        if perm_t in evaluated:
-            continue
-        perm = np.asarray(perm_t, dtype=int)
-        cost = _transition_cost(T_ref, T_cand, perm)
-        if cost < best_cost:
-            best_cost = cost
-            best_perm = perm
-    return best_perm
+    perm, _, _ = find_best_permutation_transition_ladder(
+        T_ref, T_cand,
+        rel_tol=rel_tol,
+        early_exit=early_exit,
+        max_support=None,
+    )
+    return perm
 
 
 def find_best_permutation_joint_emission_brute(
@@ -210,27 +315,12 @@ def find_best_permutation_joint_emission_brute(
     return best_perm
 
 
-# Backward-compatible aliases
 # ---------------------------------------------------------------------------
 # Hungarian-algorithm search (O(K^3))
 # ---------------------------------------------------------------------------
 
-def find_best_permutation_hungarian(
-    T_ref: np.ndarray,
-    T_cand: np.ndarray,
-) -> np.ndarray:
-    """
-    LAP heuristic for joint ``T`` alignment (not exact QAP).
-
-    Builds a bipartite cost from separate row + column distances, then runs
-    Hungarian.  The returned ``Pi`` is still applied jointly as
-    ``Pi @ T_cand @ Pi.T`` (same perm on rows and columns).  Prefer
-    ``qap`` / ``spectral`` / ``brute`` when accuracy matters.
-
-    Returns
-    -------
-    Pi : (K, K) permutation matrix
-    """
+def _hungarian_perm_core(T_ref: np.ndarray, T_cand: np.ndarray) -> np.ndarray:
+    """Raw LAP heuristic → length-K perm (no ladder)."""
     K = T_ref.shape[0]
     cost = np.array([
         [np.linalg.norm(T_ref[:, i] - T_cand[:, j])
@@ -238,40 +328,61 @@ def find_best_permutation_hungarian(
          for j in range(K)]
         for i in range(K)
     ])
-    row_ind, col_ind = linear_sum_assignment(cost)
-    Pi = np.zeros((K, K))
-    Pi[row_ind, col_ind] = 1.0
-    return Pi
+    _row_ind, col_ind = linear_sum_assignment(cost)
+    return np.asarray(col_ind, dtype=int)
 
 
-def find_best_permutation_transition_qap(
+def find_best_permutation_hungarian(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    *,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
+    ladder_max_support: Optional[int] = None,
+) -> np.ndarray:
+    """
+    LAP heuristic for joint ``T`` alignment (not exact QAP).
+
+    Ladder first (identity → pairs → …); on early-accept return that
+    perm as a matrix.  Otherwise run Hungarian and keep the lower cost.
+
+    Returns
+    -------
+    Pi : (K, K) permutation matrix
+    """
+    perm = _ladder_then_fallback(
+        T_ref, T_cand,
+        lambda warm_perm=None: _hungarian_perm_core(T_ref, T_cand),
+        rel_tol=rel_tol,
+        early_exit=early_exit,
+        max_support=ladder_max_support,
+    )
+    return perm_to_matrix(perm)
+
+
+def _qap_perm_core(
     T_ref: np.ndarray,
     T_cand: np.ndarray,
     *,
     n_init: int = 16,
     rng: Optional[Union[int, np.random.Generator]] = None,
+    warm_perm: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """
-    Align ``T_cand`` to ``T_ref`` by Fast Approximate QAP (FAQ / Vogelstein).
+    Raw multi-start FAQ (no ladder).
 
-    Operates on the full transition matrix.  Maximises
-    ``trace(T_ref.T @ P @ T_cand @ P.T)``, i.e. finds one permutation
-    applied jointly to rows and columns
-    (``T_aligned = P T_cand P^T``).  Polynomial time; no ``K!``.
-
-    ``n_init`` restarts (1× barycenter, then randomized) keep the lowest
-    Frobenius cost.  Default 16: single-start FAQ often misses the
-    optimum when channel ``T̂``s are only approximately related by a
-    permutation (CPD probe / estimation noise); multi-start recovers
-    brute-level solutions in those regimes at negligible cost.
+    ``warm_perm``, when given, is converted to a hard permutation matrix
+    and used as an *extra* ``P0`` alongside barycenter + ``n_init-1``
+    randomized starts (keeps multi-start diversity).
     """
-    T_ref = np.asarray(T_ref, dtype=float)
-    T_cand = np.asarray(T_cand, dtype=float)
     if rng is not None and not isinstance(rng, np.random.Generator):
         rng = np.random.default_rng(rng)
 
     n_init = max(1, int(n_init))
-    inits: List[str] = ["barycenter"]
+    inits: list = []
+    if warm_perm is not None:
+        inits.append(perm_to_matrix(np.asarray(warm_perm, dtype=int)))
+    inits.append("barycenter")
     inits.extend(["randomized"] * (n_init - 1))
 
     best_perm: Optional[np.ndarray] = None
@@ -290,6 +401,41 @@ def find_best_permutation_transition_qap(
     return best_perm
 
 
+def find_best_permutation_transition_qap(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    *,
+    n_init: int = 16,
+    rng: Optional[Union[int, np.random.Generator]] = None,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
+    ladder_max_support: Optional[int] = None,
+) -> np.ndarray:
+    """
+    Align ``T_cand`` to ``T_ref`` by Fast Approximate QAP (FAQ / Vogelstein).
+
+    Tries the support-size ladder first (early-accept on identity / small
+    support).  If that fails, runs multi-start FAQ **warm-started from the
+    ladder's best perm** (plus barycenter and randomized ``P0``s) and keeps
+    the better Frobenius cost.
+
+    FAQ maximises ``trace(T_ref.T @ P @ T_cand @ P.T)`` (joint row/column
+    perm).  ``n_init`` counts barycenter + randomized restarts; the ladder
+    warm-start is one additional FAQ run when the fallback fires.
+    """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
+    return _ladder_then_fallback(
+        T_ref, T_cand,
+        lambda warm_perm=None: _qap_perm_core(
+            T_ref, T_cand, n_init=n_init, rng=rng, warm_perm=warm_perm,
+        ),
+        rel_tol=rel_tol,
+        early_exit=early_exit,
+        max_support=ladder_max_support,
+    )
+
+
 def _eigvecs_sorted_for_matching(T: np.ndarray) -> np.ndarray:
     """
     Right eigenvectors as columns, ordered by eigenvalue ``(Re, Im)``.
@@ -304,24 +450,8 @@ def _eigvecs_sorted_for_matching(T: np.ndarray) -> np.ndarray:
     return V[:, order]
 
 
-def find_best_permutation_transition_spectral(
-    T_ref: np.ndarray,
-    T_cand: np.ndarray,
-) -> np.ndarray:
-    """
-    Spectral matching on ``T`` for ``T_ref ≈ P T_cand P^T`` (Umeyama-style).
-
-    Eigendecompose both transition matrices (``O(K^3)``), sort eigenvectors
-    by eigenvalue, take elementwise absolute values (phase/sign invariant),
-    then match **rows** with Hungarian.  The resulting ``perm`` is applied
-    jointly to rows and columns of ``T``.
-
-    Returns
-    -------
-    perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
-    """
-    # |V|: if V_ref ≈ P V_cand D (D unitary diagonal / phases), then
-    # |V_ref| ≈ P |V_cand| entrywise on magnitudes.
+def _spectral_perm_core(T_ref: np.ndarray, T_cand: np.ndarray) -> np.ndarray:
+    """Raw Umeyama-style spectral match → length-K perm (no ladder)."""
     V_ref = np.abs(_eigvecs_sorted_for_matching(T_ref))
     V_cand = np.abs(_eigvecs_sorted_for_matching(T_cand))
     K = T_ref.shape[0]
@@ -335,6 +465,36 @@ def find_best_permutation_transition_spectral(
     perm = np.empty(K, dtype=int)
     perm[row_ind] = col_ind
     return perm
+
+
+def find_best_permutation_transition_spectral(
+    T_ref: np.ndarray,
+    T_cand: np.ndarray,
+    *,
+    rel_tol: float = 1e-3,
+    early_exit: bool = True,
+    ladder_max_support: Optional[int] = None,
+) -> np.ndarray:
+    """
+    Spectral matching on ``T`` for ``T_ref ≈ P T_cand P^T`` (Umeyama-style).
+
+    Ladder first; if not early-accepted, eigendecompose both matrices
+    (``O(K^3)``), sort eigenvectors by eigenvalue, take ``|V|``, Hungarian
+    on rows.  Keep the lower Frobenius cost.
+
+    Returns
+    -------
+    perm : (K,) int — aligned state ``j`` uses candidate state ``perm[j]``
+    """
+    T_ref = np.asarray(T_ref, dtype=float)
+    T_cand = np.asarray(T_cand, dtype=float)
+    return _ladder_then_fallback(
+        T_ref, T_cand,
+        lambda warm_perm=None: _spectral_perm_core(T_ref, T_cand),
+        rel_tol=rel_tol,
+        early_exit=early_exit,
+        max_support=ladder_max_support,
+    )
 
 
 def transition_orbit_distance(
@@ -356,12 +516,12 @@ def transition_orbit_distance(
     columns).  This is the metric on the **orbit space** of labellings —
     the only geometry that makes sense for comparing per-channel ``T``
     probes when emissions differ across channels.
+
+    All backends share the support-size ladder fast path (see module docs).
     """
     T_a = np.asarray(T_a, dtype=float)
     T_b = np.asarray(T_b, dtype=float)
-    K = T_a.shape[0]
-    if method == "brute" or (method == "qap" and K <= 6):
-        # Prefer exact search when cheap.
+    if method == "brute":
         perm = find_best_permutation_transition_brute(T_a, T_b)
     elif method == "qap":
         perm = find_best_permutation_transition_qap(T_a, T_b)

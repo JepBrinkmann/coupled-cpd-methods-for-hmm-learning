@@ -43,6 +43,7 @@ from tests.common.sweep_common import (
     SWEEP_DEFAULT_N,
     SWEEP_DEFAULT_TOL,
     default_data_dir, default_plot_dir, default_output_dir,
+    default_perm_method,
     make_problem,
 )
 from tests.sweeps.sweep_noise import make_noise_problem
@@ -105,7 +106,7 @@ def run_combo(fit, coupling, hmm, jpts, *, K, max_iter, tol, seed) -> Tuple[floa
     t0 = time.perf_counter()
     res = solver.fit(jpts)
     elapsed = time.perf_counter() - t0
-    aligned = align_fit_result(res, hmm, method="brute" if K <= 6 else "qap")
+    aligned = align_fit_result(res, hmm, method=default_perm_method(K))
     return float(hmm_error(hmm, aligned)["total"]), elapsed
 
 
