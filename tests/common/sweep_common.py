@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -79,8 +80,8 @@ SWEEP_DEFAULT_NUM_POINTS = 20
 # Default sweep panel when ``THESIS_CP_METHODS`` unset (combo stability 2026-08-05).
 CP_METHODS: Tuple[str, ...] = PROMISING_CP_METHOD_IDS
 
-# Strong mild/sweep performers. Override via env
-# THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h
+# Strong overnight / sweep performers. Override via env
+# THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h
 # BW_multistream is never dropped from plots/checkpoints when data exists.
 # Note: ``active_cp_methods`` always injects ``1a`` (legacy Coupled baseline).
 PROMISING_CP_METHODS: Tuple[str, ...] = PROMISING_CP_METHOD_IDS
@@ -162,19 +163,29 @@ def methods_with_stored_data(
 
 def ordered_sweep_methods(methods: Iterable[str]) -> Tuple[str, ...]:
     """
-    Stable legend/plot order: CP panel, optional legacy curves, BW last.
+    Stable legend/table/plot order:
 
-    ``BW_multistream`` is always last when present — industry-standard baseline.
+    1. ``BW_multistream`` (classical baseline)
+    2. ``Uncoupled``
+    3. Taxonomy combos in fit×coupling order (1a…4h, then extras)
+    4. Other leftovers
+    5. ``JPT`` last (synthetic timing series)
     """
     methods = canonicalize_methods(methods)
-    preferred = CP_METHODS + (
-        "1b", "2b", "2c", "2d", "2g", "2h",
-        "3a", "3b", "3c", "3g", "3h",
-        # v1 aliases (canonicalize before ordering, but keep for raw keys)
-        "4b", "4c", "4d", "4g", "6a", "6b", "6c", "6g",
+    preferred = (
+        BW_METHOD,
+        "Uncoupled",
+        # Fit 1–4 × couplings a…h (competitive panel first within each fit)
+        "1a", "1b", "1h", "1c", "1d", "1e", "1f", "1g",
+        "2b", "2d", "2h", "2a", "2c", "2e", "2f", "2g",
+        "3b", "3h", "3a", "3c", "3d", "3e", "3f", "3g",
+        "4b", "4h", "4a", "4c", "4d", "4e", "4f", "4g",
+        # v1 aliases / legacy BCD
+        "6a", "6b", "6c", "6g",
         "bcd+stacked_nnls", "bcd+stacked_pinv", "bcd+stacked_mirror",
         "bcd+stacked_pinv_lambda",
-    ) + (BW_METHOD, JPT_METHOD)
+        JPT_METHOD,
+    )
     seen: set[str] = set()
     out: List[str] = []
     for m in preferred:
@@ -589,8 +600,9 @@ def make_problem(
     -------
     hmm, jpts, data, jpt_elapsed_s
         ``data`` is the raw per-channel observation list (needed for Baum–Welch).
-        ``jpt_elapsed_s`` is wall time for ``JPTBuilder.empirical_set`` (cached
-        entries reuse the stored timing from generation when available).
+        ``jpt_elapsed_s`` is wall time for ``JPTBuilder.empirical_set`` over
+        **all ``N`` channels together** (not a per-channel average; sampling
+        is excluded).  Cached entries reuse the stored timing when available.
     """
     from tests.common.jpt_cache import (
         DEFAULT_JPT_CACHE_DIR,
@@ -614,6 +626,22 @@ def make_problem(
         if path.is_file() and not force_regenerate:
             hmm, jpts, data, jpt_s = load_problem(path)
             if data is not None or not store_data:
+                # Older cache entries may lack ``jpt_elapsed_s`` (stored as 0).
+                # Re-time the JPT build from the cached sequences and rewrite.
+                if (
+                    data is not None
+                    and (not np.isfinite(jpt_s) or float(jpt_s) <= 0.0)
+                ):
+                    t0 = time.perf_counter()
+                    jpts = JPTBuilder.empirical_set(data, D=D).arrays()
+                    jpt_s = float(time.perf_counter() - t0)
+                    save_problem(
+                        path, hmm, jpts, data if store_data else None,
+                        K=K, D=D, N=N, m=m,
+                        epsilon=epsilon, emission_spread=emission_spread,
+                        seed=int(seed),
+                        jpt_elapsed_s=jpt_s,
+                    )
                 return hmm, jpts, data if data is not None else [], float(jpt_s)
             # Partial cache (JPTs only) while caller needs sequences — regenerate.
 
@@ -1312,14 +1340,46 @@ def _json_safe(obj: Any) -> Any:
     if isinstance(obj, np.ndarray):
         return obj.tolist()
     if isinstance(obj, (np.floating, np.integer)):
-        return obj.item()
+        val = obj.item()
+        if isinstance(val, float):
+            if np.isnan(val):
+                return None
+            if np.isinf(val):
+                return "inf"
+        return val
     if isinstance(obj, float):
-        if np.isnan(obj) or np.isinf(obj):
+        if np.isnan(obj):
             return None
+        if np.isinf(obj):
+            return "inf"
         return float(obj)
     if isinstance(obj, (str, int, bool)) or obj is None:
         return obj
     return str(obj)
+
+
+def _as_float_grid(values: Sequence[Any]) -> np.ndarray:
+    """Parse sweep centers; accept ``\"inf\"`` / non-finite as +∞."""
+    out: List[float] = []
+    for v in values:
+        if v in ("inf", "Inf", "Infinity"):
+            out.append(math.inf)
+        elif v is None:
+            out.append(math.nan)
+        else:
+            out.append(float(v))
+    return np.asarray(out, dtype=float)
+
+
+def _grids_match(a: Sequence[Any], b: Sequence[Any], *, atol: float = 1e-12) -> bool:
+    aa = _as_float_grid(a)
+    bb = _as_float_grid(b)
+    if aa.shape != bb.shape:
+        return False
+    both_inf = np.isinf(aa) & np.isinf(bb) & (np.sign(aa) == np.sign(bb))
+    both_fin = np.isfinite(aa) & np.isfinite(bb)
+    close = both_fin & np.isclose(aa, bb, rtol=0.0, atol=atol)
+    return bool(np.all(both_inf | close))
 
 
 def _raw_from_dict_lists(
@@ -1334,20 +1394,30 @@ def _raw_from_dict_lists(
     raw_time: Dict[str, Dict[int, List[float]]] = {
         m: {i: [] for i in range(n_values)} for m in methods
     }
+
+    def _as_float_row(vals) -> List[float]:
+        out: List[float] = []
+        for x in vals:
+            if x is None:
+                out.append(float("nan"))
+            else:
+                out.append(float(x))
+        return out
+
     if errors:
         for m in methods:
             if m not in errors:
                 continue
             for i, vals in enumerate(errors[m]):
                 if i < n_values:
-                    raw[m][i] = [float(x) for x in vals]
+                    raw[m][i] = _as_float_row(vals)
     if times:
         for m in methods:
             if m not in times:
                 continue
             for i, vals in enumerate(times[m]):
                 if i < n_values:
-                    raw_time[m][i] = [float(x) for x in vals]
+                    raw_time[m][i] = _as_float_row(vals)
     return raw, raw_time
 
 
@@ -1530,7 +1600,7 @@ def load_sweep_results(
     """
     Load a sweep JSON into ``(sweep_values, summary, payload)``.
 
-    ``summary`` is rebuilt from per-trial ``errors`` / ``times`` so box/band
+    ``summary`` is rebuilt from per-trial ``errors`` / ``times`` so box
     styles have the full trial lists.
 
     When ``restore_fits`` is True (default), any method with companion
@@ -1608,11 +1678,7 @@ def try_resume_raw(
     with open(path, "r", encoding="utf-8") as f:
         payload = json.load(f)
     prev_values = list(payload.get("sweep_values", []))
-    if len(prev_values) != n_values or not np.allclose(
-        np.asarray(prev_values, dtype=float),
-        np.asarray(sweep_values, dtype=float),
-        rtol=0, atol=1e-12,
-    ):
+    if len(prev_values) != n_values or not _grids_match(prev_values, sweep_values):
         print(
             f"WARNING: --resume ignored; sweep_values in {path} do not match "
             f"the current grid.",
@@ -1693,24 +1759,38 @@ def _cp_methods(methods: Tuple[str, ...]) -> Tuple[str, ...]:
     return tuple(m for m in methods if m != BW_METHOD)
 
 
+def _is_finite_score(val: Any) -> bool:
+    """True for a usable numeric trial score (rejects ``None`` / NaN pads)."""
+    if val is None:
+        return False
+    try:
+        return bool(np.isfinite(float(val)))
+    except (TypeError, ValueError):
+        return False
+
+
 def _n_complete_cp_trials(
     raw: Dict[str, Dict[int, List[float]]],
     methods: Tuple[str, ...],
     n_values: int,
 ) -> int:
     """
-    Count trials where every CP method has a stored score.
+    Count trials where every CP method has a finite stored score.
 
     Used for resume progress: expanding ``THESIS_CP_METHODS`` must not treat
     trials as done when only the first method (e.g. Uncoupled) is filled.
+    ``None``/NaN pads (e.g. interrupted K=9) do not count as complete.
     """
     cp = _cp_methods(methods)
     if not cp:
         return 0
-    return sum(
-        min(len(raw[m][i]) for m in cp)
-        for i in range(n_values)
-    )
+    total = 0
+    for i in range(n_values):
+        j = 0
+        while _trial_already_done(raw, methods, i, j):
+            j += 1
+        total += j
+    return total
 
 
 def _trial_already_done(
@@ -1719,11 +1799,25 @@ def _trial_already_done(
     value_idx: int,
     trial_idx: int,
 ) -> bool:
-    """True iff every CP method already has ``trial_idx`` stored."""
+    """True iff every CP method has a finite score at ``trial_idx``."""
     cp = _cp_methods(methods)
     if not cp:
         return False
-    return all(len(raw[m][value_idx]) > trial_idx for m in cp)
+    for m in cp:
+        row = raw[m][value_idx]
+        if len(row) <= trial_idx or not _is_finite_score(row[trial_idx]):
+            return False
+    return True
+
+
+def _store_trial_slot(row: List[Any], trial_idx: int, value: Any) -> None:
+    """Append or overwrite a trial slot (fills ``None``/NaN pads on resume)."""
+    while len(row) < trial_idx:
+        row.append(None)
+    if len(row) == trial_idx:
+        row.append(value)
+    else:
+        row[trial_idx] = value
 
 
 def _backfill_bw_multistream(
@@ -2371,7 +2465,10 @@ def _resume_jpt_times(
     for i, vals in enumerate(rows):
         if i >= n_values:
             break
-        out[i] = [float(x) for x in (vals or [])]
+        out[i] = [
+            float(x) if x is not None else float("nan")
+            for x in (vals or [])
+        ]
     return out
 
 
@@ -2568,7 +2665,9 @@ def print_sweep_table(
 ) -> None:
     """Print a compact mean +/- std table over the sweep."""
     if methods is None:
-        methods = tuple(summary.keys())
+        methods = ordered_sweep_methods(summary.keys())
+    else:
+        methods = ordered_sweep_methods(methods)
     header = f"{param_name:>10s} | " + " | ".join(
         f"{method_legend(m):>22s}" for m in methods
     )
@@ -2894,14 +2993,21 @@ def _run_sweep_loop(
                     )
                 duration_s = time.perf_counter() - t_trial0
 
-            # Panel expansion / resume: only append slots that are still
-            # missing so we do not duplicate scores already in the checkpoint.
-            if len(raw_jpt[i]) == j:
-                raw_jpt[i].append(float(jpt_s))
+            # Panel expansion / resume: fill missing / None-padded slots only.
+            if len(raw_jpt[i]) <= j or not _is_finite_score(
+                raw_jpt[i][j] if len(raw_jpt[i]) > j else None
+            ):
+                _store_trial_slot(raw_jpt[i], j, float(jpt_s))
             for tr in trials:
-                if len(raw[tr.method][i]) == j:
-                    raw[tr.method][i].append(tr.total_err)
-                    raw_time[tr.method][i].append(tr.elapsed_s)
+                err_row = raw[tr.method][i]
+                time_row = raw_time[tr.method][i]
+                missing = (
+                    len(err_row) <= j
+                    or not _is_finite_score(err_row[j])
+                )
+                if missing:
+                    _store_trial_slot(err_row, j, tr.total_err)
+                    _store_trial_slot(time_row, j, tr.elapsed_s)
                     if tr.method == BW_METHOD:
                         bw_policy.record_bw(tr.elapsed_s, effective_m)
             if len(problem_seeds[i]) == j:
@@ -2988,45 +3094,57 @@ def _safe_lower(arr: np.ndarray, eps: float = 1e-12) -> np.ndarray:
     return np.maximum(arr, eps)
 
 
-def _plot_band(
-    ax, x, summary, *, log_y: bool, methods: Tuple[str, ...],
-    palette: Optional[Dict[str, str]] = None,
+def _normalize_plot_style(style: str) -> str:
+    """Map legacy ``band`` / ``both`` onto ``errorbar`` (band plots removed)."""
+    s = str(style or "errorbar").lower()
+    if s in {"band", "both"}:
+        return "errorbar"
+    if s in {"errorbar", "box"}:
+        return s
+    raise ValueError(f"unknown style {style!r}; use errorbar/box")
+
+
+def _legend_outside_right(
+    fig,
+    axes,
+    *,
+    fontsize: float = _FS_LEGEND,
+    ncol: int = 1,
 ) -> None:
     """
-    GP-style band visualization, per method:
-      - solid line at the median
-      - one shaded band: 10th-90th percentile
-      - individual trial points as faint dots (do not count as a band)
-    """
-    pal = palette or _PALETTE
-    for i, m in enumerate(methods):
-        s = summary[m]
-        color = pal.get(m, method_color(m, i))
-        props = _method_line_kwargs(m, i, palette)
-        ls = props["ls"]
-        med = s["median"]
-        q10, q90 = s["q10"], s["q90"]
-        if log_y:
-            q10 = _safe_lower(q10)
-            q90 = _safe_lower(q90)
-            med = _safe_lower(med)
-        ax.fill_between(x, q10, q90, color=color, alpha=0.28, linewidth=0)
-        ax.plot(
-            x, med,
-            lw=2.2, ms=6.5,
-            label=method_legend(m),
-            **{k: props[k] for k in (
-                "color", "ls", "marker", "fillstyle",
-                "markerfacecolor", "markeredgecolor", "markeredgewidth",
-            )},
-        )
-        for xi, vals in zip(x, s["trials"]):
-            if len(vals) <= 1:
-                continue
-            v = _safe_lower(vals) if log_y else vals
-            ax.plot(np.full_like(v, xi, dtype=float), v,
-                    ".", color=color, alpha=0.25, ms=3)
+    Single legend to the right of the figure (outside the data area).
 
+    ``axes`` may be one Axes or a sequence; handles are merged in order
+    with duplicate labels dropped — so stacked error/time panels share
+    one legend instead of covering the data.
+    """
+    if not isinstance(axes, (list, tuple)):
+        axes = (axes,)
+    uniq_h, uniq_l = [], []
+    seen = set()
+    for ax in axes:
+        if ax is None:
+            continue
+        handles, labels = ax.get_legend_handles_labels()
+        for h, lab in zip(handles, labels):
+            if not lab or lab in seen:
+                continue
+            seen.add(lab)
+            uniq_h.append(h)
+            uniq_l.append(lab)
+    if not uniq_h:
+        return
+    fig.legend(
+        uniq_h, uniq_l,
+        loc="center left",
+        bbox_to_anchor=(1.01, 0.5),
+        bbox_transform=fig.transFigure,
+        framealpha=0.9,
+        fontsize=fontsize,
+        ncol=ncol,
+        borderaxespad=0.0,
+        handlelength=2.2,
+    )
 
 def _timing_summary_view(
     summary: Dict[str, Dict[str, np.ndarray]],
@@ -3070,12 +3188,19 @@ def _method_line_kwargs(
 
 def _format_box_tick(v: float, *, log_x: bool) -> str:
     """Compact tick label for a sweep value on clustered box plots."""
-    if isinstance(v, (int, np.integer)) or float(v).is_integer():
-        iv = int(round(float(v)))
+    if v in ("inf", "Inf", "Infinity"):
+        return "∞"
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    if not math.isfinite(f):
+        return "∞"
+    if isinstance(v, (int, np.integer)) or f.is_integer():
+        iv = int(round(f))
         if abs(iv) >= 1000:
             return f"{iv:.0e}"
         return str(iv)
-    f = float(v)
     a = abs(f)
     if log_x or a >= 1e3 or (a > 0 and a < 1e-2):
         return f"{f:.2g}"
@@ -3084,14 +3209,48 @@ def _format_box_tick(v: float, *, log_x: bool) -> str:
     return f"{f:.3g}"
 
 
+def _finite_x_for_plot(sweep_values) -> np.ndarray:
+    """
+    Map sweep centers to finite x for plotting (esp. log axes).
+
+    Non-finite values (e.g. SNR = ∞ for zero noise) are placed one geometric
+    step past the largest finite center so they sit at the clean end of a
+    log axis.
+    """
+    raw = []
+    for v in sweep_values:
+        if v in ("inf", "Inf", "Infinity"):
+            raw.append(math.inf)
+        else:
+            try:
+                raw.append(float(v))
+            except (TypeError, ValueError):
+                raw.append(math.nan)
+    x = np.asarray(raw, dtype=float)
+    if x.size == 0:
+        return x
+    finite = x[np.isfinite(x) & (x > 0)]
+    if finite.size == 0:
+        # Fall back: replace non-finite with 1.0 so something renders.
+        return np.where(np.isfinite(x), x, 1.0)
+    hi = float(np.max(finite))
+    if finite.size >= 2:
+        lo = float(np.min(finite))
+        step = (hi / lo) ** (1.0 / (finite.size - 1)) if lo > 0 else 2.0
+    else:
+        step = 2.0
+    proxy = hi * step
+    return np.where(np.isfinite(x), x, proxy)
+
+
 def _apply_exact_xticks(ax, sweep_values, *, log_x: bool) -> None:
     """Place major ticks exactly at run sweep values (no auto decade ticks)."""
     from matplotlib.ticker import FixedFormatter, FixedLocator, NullLocator
 
-    x = np.asarray(sweep_values, dtype=float)
+    x = _finite_x_for_plot(sweep_values)
     if x.size == 0:
         return
-    labels = [_format_box_tick(float(v), log_x=log_x) for v in x]
+    labels = [_format_box_tick(v, log_x=log_x) for v in sweep_values]
     rotate = len(x) > 12
     ax.xaxis.set_major_locator(FixedLocator(x))
     ax.xaxis.set_major_formatter(FixedFormatter(labels))
@@ -3347,77 +3506,57 @@ def _plot_time(
     palette: Optional[Dict[str, str]] = None,
     log_x: bool = False,
     log_y: bool = True,
-    style: str = "errorbar",
     line_alpha: float = 1.0,
 ) -> None:
-    """
-    Mean fit time per sweep x (averaged over trials).
-
-    ``style="errorbar"`` (default): mean +/- std (matches the error panels).
-    With one trial, std is 0 so caps collapse (still drawn).  With ``n>1``,
-    std bars appear.
-    ``style="band"``: mean line + 10-90% band + trial scatter.
-    """
-    pal = palette or _PALETTE
-    x = np.asarray(x, dtype=float)
+    """Fit / JPT wall time: median with 10–90% caps (same style as error)."""
+    faint = {"Uncoupled", "1a", BW_METHOD}
+    x = _finite_x_for_plot(x)
     all_lo: List[np.ndarray] = []
     all_hi: List[np.ndarray] = []
     for i, m in enumerate(methods):
         s = summary[m]
-        if "time_mean" not in s:
+        if "time_mean" not in s and "time_median" not in s:
             continue
-        color = pal.get(m, method_color(m, i))
         props = _method_line_kwargs(m, i, palette)
-        ls = props["ls"]
-        mean = np.asarray(s["time_mean"], dtype=float)
-        mask = np.isfinite(mean)
+        if "time_median" in s and "time_q10" in s and "time_q90" in s:
+            center = np.asarray(s["time_median"], dtype=float)
+            lo = np.asarray(s["time_q10"], dtype=float)
+            hi = np.asarray(s["time_q90"], dtype=float)
+        else:
+            center = np.asarray(s["time_mean"], dtype=float)
+            std = np.asarray(s.get("time_std", np.zeros_like(center)), dtype=float)
+            lo, hi = _errorbar_bounds(center, std, log_y=log_y)
+        # Drop non-positive centers on log axes (legacy zero JPT cache times).
+        mask = np.isfinite(center) & np.isfinite(lo) & np.isfinite(hi)
+        if log_y:
+            mask = mask & (center > 0) & (hi > 0)
+            lo = np.where(mask, np.maximum(lo, 1e-12), lo)
+            lo = np.where(mask, np.minimum(lo, center), lo)
+            hi = np.where(mask, np.maximum(hi, center), hi)
         if not np.any(mask):
             continue
-        xm, ym = x[mask], mean[mask]
-        if style == "errorbar":
-            std = np.asarray(s.get("time_std", np.zeros_like(mean)), dtype=float)
-            lo, hi = _errorbar_bounds(mean, std, log_y=log_y)
-            all_lo.append(lo[mask])
-            all_hi.append(hi[mask])
-            yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
-            ax.errorbar(
-                xm, ym, yerr=yerr,
-                lw=2.2, ms=6.5,
-                capsize=3.5, capthick=1.25, elinewidth=1.25,
-                label=method_legend(m), zorder=2,
-                **{k: props[k] for k in (
-                    "color", "ls", "marker", "fillstyle",
-                    "markerfacecolor", "markeredgecolor", "markeredgewidth",
-                )},
-            )
-        else:
-            q10 = np.asarray(s["time_q10"], dtype=float)
-            q90 = np.asarray(s["time_q90"], dtype=float)
-            all_lo.append(q10[mask])
-            all_hi.append(q90[mask])
-            ax.fill_between(
-                xm, q10[mask], q90[mask], color=color, alpha=0.28, linewidth=0,
-            )
-            ax.plot(
-                xm, ym,
-                lw=2.2, ms=6.5,
-                label=method_legend(m),
-                **{k: props[k] for k in (
-                    "color", "ls", "marker", "fillstyle",
-                    "markerfacecolor", "markeredgecolor", "markeredgewidth",
-                )},
-            )
-            for xi, vals in zip(x, s["time_trials"]):
-                vals = np.asarray(vals, dtype=float)
-                if vals.size <= 1:
-                    continue
-                ax.plot(
-                    np.full(vals.size, xi, dtype=float), vals,
-                    ".", color=color, alpha=0.25, ms=3,
-                )
-    ax.set_ylabel("Mean time (s)")
+        all_lo.append(lo[mask])
+        all_hi.append(hi[mask])
+        xm, ym = x[mask], center[mask]
+        yerr = np.vstack([
+            np.clip(ym - lo[mask], 0.0, None),
+            np.clip(hi[mask] - ym, 0.0, None),
+        ])
+        alpha = (0.40 * line_alpha) if m in faint else line_alpha
+        zorder = 1 if m in faint else 3
+        ax.errorbar(
+            xm, ym, yerr=yerr,
+            lw=2.0 if m in faint else 2.4, ms=5.5 if m in faint else 6.5,
+            capsize=3.0, capthick=1.15, elinewidth=1.15,
+            label=method_legend(m), zorder=zorder, alpha=alpha,
+            **{k: props[k] for k in (
+                "color", "ls", "marker", "fillstyle",
+                "markerfacecolor", "markeredgecolor", "markeredgewidth",
+            )},
+        )
+    ax.set_ylabel("Median time (s)")
     ax.set_title(
-        "Runtime (fit time per method; JPT = shared tensor build)",
+        "Runtime (median; bars = 10–90%; JPT = shared build, all N)",
         fontsize=_FS_AX_TITLE, fontweight="bold",
     )
     ax.grid(True, alpha=0.3, which="both")
@@ -3494,11 +3633,21 @@ def _errorbar_bounds(
     """Return (lo, hi) for mean +/- std, with sane lower caps on log axes."""
     mean = np.asarray(mean, dtype=float)
     std = np.asarray(std, dtype=float)
+    # NaN / negative std → 0 so whiskers stay well-defined.
+    std = np.where(np.isfinite(std), np.maximum(std, 0.0), 0.0)
     hi = mean + std
     if log_y:
         # Avoid pinning the lower whisker to 1e-12 when mean - std is small/negative.
         lo = np.maximum(mean - std, mean * 0.45)
-        lo = np.maximum(lo, 1e-4)
+        # Floor at 1e-4 only when it does not push lo above mean (tiny means).
+        lo = np.where(
+            np.isfinite(mean) & (mean >= 1e-4),
+            np.maximum(lo, 1e-4),
+            np.maximum(mean - std, 0.0),
+        )
+        # Matplotlib rejects negative yerr; keep lo ≤ mean ≤ hi on finite points.
+        lo = np.where(np.isfinite(mean), np.minimum(lo, mean), lo)
+        hi = np.where(np.isfinite(mean), np.maximum(hi, mean), hi)
     else:
         lo = np.maximum(mean - std, 0.0)
     return lo, hi
@@ -3543,37 +3692,55 @@ def _plot_errorbar(
     line_alpha: float = 1.0,
 ) -> None:
     """
-    Mean +/- std error bars per method (or one method if ``single_method`` set).
+    Robust error curves: **median** line with caps to the 10th/90th
+    percentile over trials (not mean ± std — heavy tails made the old
+    mean curves unreadable with many methods).
 
-    Std is population std over trials at each x.  With one trial, std=0 and
-    the caps vanish; with ``n>1`` they show.  Semi-transparent lines so
-    overlapping methods at the same x remain visible.
+    Baseline methods (Uncoupled / soft ``1a`` / BW) are drawn fainter so
+    the competitive hard-coupled panel stays readable.
     """
-    pal = palette or _PALETTE
+    # Soft / classical baselines — keep on the figure but de-emphasize.
+    faint = {"Uncoupled", "1a", BW_METHOD}
     plot_methods = (single_method,) if single_method else methods
-    x = np.asarray(x, dtype=float)
+    x = _finite_x_for_plot(x)
     all_lo: List[np.ndarray] = []
     all_hi: List[np.ndarray] = []
     for i, m in enumerate(plot_methods):
         s = summary[m]
         props = _method_line_kwargs(m, i, palette)
-        color = props["color"]
-        mean = np.asarray(s["mean"], dtype=float)
-        std = np.asarray(s["std"], dtype=float)
-        mask = np.isfinite(mean)
+        # Prefer median / quantiles; fall back to mean±std for old summaries.
+        if "median" in s and "q10" in s and "q90" in s:
+            center = np.asarray(s["median"], dtype=float)
+            lo = np.asarray(s["q10"], dtype=float)
+            hi = np.asarray(s["q90"], dtype=float)
+        else:
+            center = np.asarray(s["mean"], dtype=float)
+            std = np.asarray(s["std"], dtype=float)
+            lo, hi = _errorbar_bounds(center, std, log_y=log_y)
+        mask = np.isfinite(center) & np.isfinite(lo) & np.isfinite(hi)
         if not np.any(mask):
             continue
-        lo, hi = _errorbar_bounds(mean, std, log_y=log_y)
+        if log_y:
+            lo = np.maximum(lo, 1e-12)
+            hi = np.maximum(hi, lo)
+            # Keep lo ≤ center ≤ hi on finite points.
+            lo = np.minimum(lo, center)
+            hi = np.maximum(hi, center)
         all_lo.append(lo[mask])
         all_hi.append(hi[mask])
-        xm, ym = x[mask], mean[mask]
-        yerr = np.vstack([ym - lo[mask], hi[mask] - ym])
+        xm, ym = x[mask], center[mask]
+        yerr = np.vstack([
+            np.clip(ym - lo[mask], 0.0, None),
+            np.clip(hi[mask] - ym, 0.0, None),
+        ])
         label = method_legend(m) if show_legend else None
+        alpha = (0.40 * line_alpha) if m in faint else line_alpha
+        zorder = 1 if m in faint else 3
         ax.errorbar(
             xm, ym, yerr=yerr,
-            lw=2.2, ms=6.5,
-            capsize=3.5, capthick=1.25, elinewidth=1.25,
-            label=label, zorder=2,
+            lw=2.0 if m in faint else 2.4, ms=5.5 if m in faint else 6.5,
+            capsize=3.0, capthick=1.15, elinewidth=1.15,
+            label=label, zorder=zorder, alpha=alpha,
             **{k: props[k] for k in (
                 "color", "ls", "marker", "fillstyle",
                 "markerfacecolor", "markeredgecolor", "markeredgewidth",
@@ -3591,8 +3758,6 @@ def _plot_errorbar(
     ax.grid(True, alpha=0.3, which="both")
     if title:
         ax.set_title(title, fontsize=_FS_AX_TITLE, fontweight="bold")
-    if show_legend and not single_method:
-        ax.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
 
 
 def _plot_error_time_layout(
@@ -3613,14 +3778,15 @@ def _plot_error_time_layout(
     import matplotlib.pyplot as plt
 
     has_time = _has_timing(summary, methods)
-    x = np.asarray(sweep_values, dtype=float)
+    x = _finite_x_for_plot(sweep_values)
+    # Extra width for the outside-right legend.
     if has_time:
         fig, (ax_err, ax_time) = plt.subplots(
-            2, 1, figsize=(10, 9.6),
+            2, 1, figsize=(12.2, 9.6),
             constrained_layout=True, sharex=True,
         )
     else:
-        fig, ax_err = plt.subplots(figsize=(10, 6.2), constrained_layout=True)
+        fig, ax_err = plt.subplots(figsize=(12.2, 6.2), constrained_layout=True)
         ax_time = None
 
     err_methods = _error_plot_methods(methods)
@@ -3630,16 +3796,15 @@ def _plot_error_time_layout(
         ax_err, x, summary,
         log_y=log_y, log_x=log_x, methods=err_methods, palette=palette,
         show_legend=True, line_alpha=line_alpha,
-        title="Total error (mean ± std)",
+        title="Total error (median; bars = 10–90%)",
     )
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
     if ax_time is not None:
         _plot_time(
             ax_time, x, summary, methods=time_methods, palette=palette,
-            log_x=log_x, style="errorbar", line_alpha=line_alpha,
+            log_x=log_x, line_alpha=line_alpha,
         )
         ax_time.set_xlabel(xlabel)
-        ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
     else:
         ax_err.set_xlabel(xlabel)
 
@@ -3658,6 +3823,8 @@ def _plot_error_time_layout(
             fig, axes, sweep_values,
             brute_max_K=annotate_perm_switch_k, categorical=False,
         )
+    # One shared legend outside to the right (panel has many methods now).
+    _legend_outside_right(fig, (ax_err, ax_time))
     _apply_figure_title(fig, title)
     _add_param_banner(fig, param_banner)
     return fig
@@ -3680,7 +3847,7 @@ def _plot_box_time_layout(
     import matplotlib.pyplot as plt
 
     has_time = _has_timing(summary, methods)
-    x = np.asarray(sweep_values, dtype=float)
+    x = _finite_x_for_plot(sweep_values)
     err_methods = _error_plot_methods(methods)
     time_methods = _time_plot_methods(methods, summary)
     populated = _populated_sweep_indices(summary, err_methods, len(x))
@@ -3688,7 +3855,8 @@ def _plot_box_time_layout(
     n_meth = max(len(err_methods), 1)
     # Wider canvas: box widths scale with figure size; flier markers stay in
     # points, so more inches reduces marker-vs-neighbour-box overlap.
-    panel_w = max(10.0, min(18.0, 1.05 * max(n_pop, 1) + 0.22 * n_meth + 5.0))
+    # Extra width for the outside-right legend.
+    panel_w = max(12.0, min(18.0, 1.05 * max(n_pop, 1) + 0.22 * n_meth + 6.5))
 
     if has_time:
         fig, (ax_err, ax_time) = plt.subplots(
@@ -3707,7 +3875,6 @@ def _plot_box_time_layout(
         ax_err.set_yscale("log")
     ax_err.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
     ax_err.set_title("Error (mean / IQR / Tukey outliers)", fontsize=_FS_AX_TITLE, fontweight="bold")
-    ax_err.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2, loc="best")
 
     if ax_time is not None:
         time_view = _timing_summary_view(summary, time_methods)
@@ -3718,8 +3885,10 @@ def _plot_box_time_layout(
         ax_time.set_yscale("log")
         ax_time.set_ylabel("Time (s)")
         ax_time.set_xlabel(xlabel)
-        ax_time.set_title("Runtime (fit; JPT = shared build)", fontsize=_FS_AX_TITLE, fontweight="bold")
-        ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2, loc="best")
+        ax_time.set_title(
+            "Runtime (fit; JPT = shared build, all N)",
+            fontsize=_FS_AX_TITLE, fontweight="bold",
+        )
     else:
         ax_err.set_xlabel(xlabel)
 
@@ -3741,6 +3910,7 @@ def _plot_box_time_layout(
             fig, axes, plotted,
             brute_max_K=annotate_perm_switch_k, categorical=True,
         )
+    _legend_outside_right(fig, (ax_err, ax_time))
     _apply_figure_title(fig, title)
     _add_param_banner(fig, param_banner)
     return fig
@@ -3775,16 +3945,16 @@ def plot_sweep(
     continuous plots.
 
     ``style`` selects the **primary** figure written to ``save_path``:
-      - ``"errorbar"`` (default): mean ± std lines (alpha ``line_alpha``) for
-        error (top) and time (bottom).  No per-method subplot grid.
-      - ``"band"``: median + 10–90% band (and time when available).
+      - ``"errorbar"`` (default): mean ± std lines for error (top) and
+        time (bottom).  Legend sits outside to the right.
       - ``"box"``: clustered boxplots for error (top) and time (bottom).
-      - ``"both"``: same primary as ``"band"`` (no embedded box panel).
+
+    Legacy ``"band"`` / ``"both"`` are accepted and mapped to ``errorbar``
+    (percentile-band plots were removed).
 
     When ``also_box=True`` and ``save_path`` is set, a companion
     ``*_box.pdf`` is always written with the 2×1 stacked
-    boxplot layout (error on top, runtime below; unless the primary style is
-    already ``"box"``, in which case only one file pair is saved).
+    boxplot layout (unless the primary style is already ``"box"``).
     Box markers show Tukey outliers beyond 1.5×IQR whiskers only.
 
     If ``annotate_perm_switch`` is True, draw a vertical cutoff and footnote
@@ -3794,11 +3964,9 @@ def plot_sweep(
     Std / whiskers need ``n_trials>1`` to be meaningful; with one trial the
     mean markers still plot and error-bar caps have zero height.
     """
-    import matplotlib.pyplot as plt
+    import matplotlib.pyplot as plt  # noqa: F401  (kept for callers / side effects)
 
-    style = style.lower()
-    if style not in {"errorbar", "band", "box", "both"}:
-        raise ValueError(f"unknown style {style!r}; use errorbar/band/box/both")
+    style = _normalize_plot_style(style)
 
     log_x = bool(log_x)
 
@@ -3807,14 +3975,12 @@ def plot_sweep(
     else:
         methods = ordered_sweep_methods(methods)
 
-    x = np.asarray(sweep_values, dtype=float)
     perm_k = perm_brute_max_K if annotate_perm_switch else None
 
     if palette is None and methods is not None:
         if any(m.startswith("Hard λ=") for m in methods):
             palette = build_spread_lambda_palette(methods)
 
-    has_time = _has_timing(summary, methods)
     if param_banner is None and meta is not None:
         param_banner = format_param_banner(meta)
 
@@ -3830,7 +3996,7 @@ def plot_sweep(
             param_banner=param_banner,
         )
         _save(fig, save_path)
-    elif style == "box":
+    else:  # box
         fig = _plot_box_time_layout(
             sweep_values, summary,
             xlabel=xlabel, title=title, log_x=log_x, log_y=log_y,
@@ -3838,51 +4004,6 @@ def plot_sweep(
             annotate_perm_switch_k=perm_k,
             param_banner=param_banner,
         )
-        _save(fig, save_path)
-    else:  # band or both — primary is band only; box goes to *_box.pdf
-        if has_time:
-            fig = plt.figure(figsize=(10, 8.6))
-            gs = fig.add_gridspec(2, 1, height_ratios=[2, 1], hspace=0.28)
-            ax = fig.add_subplot(gs[0])
-            ax_time = fig.add_subplot(gs[1], sharex=ax)
-        else:
-            fig, ax = plt.subplots(figsize=(10, 6.4))
-            ax_time = None
-        _plot_band(ax, x, summary, log_y=log_y, methods=methods, palette=palette)
-        if log_x:
-            ax.set_xscale("log")
-        if log_y:
-            ax.set_yscale("log")
-        ax.set_xlabel("" if ax_time is not None else xlabel)
-        ax.set_ylabel(r"Total HMM error  $C(T,\hat T) + C(O,\hat O)$")
-        ax.set_title(title, fontsize=_FS_AX_TITLE_LG, fontweight="bold")
-        ax.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
-        ax.grid(True, alpha=0.3, which="both")
-        if ax_time is not None:
-            _plot_time(
-                ax_time, x, summary, methods=methods,
-                palette=palette, log_x=log_x, style="errorbar",
-                line_alpha=line_alpha,
-            )
-            ax_time.set_xlabel(xlabel)
-            ax_time.legend(framealpha=0.9, fontsize=_FS_LEGEND, ncol=2)
-            plt.setp(ax.get_xticklabels(), visible=False)
-        _style_axes_fonts(ax)
-        if ax_time is not None:
-            _style_axes_fonts(ax_time)
-        tick_ax = ax_time if ax_time is not None else ax
-        _apply_exact_xticks(tick_ax, sweep_values, log_x=log_x)
-        if ax_time is not None:
-            _apply_exact_xticks(ax, sweep_values, log_x=log_x)
-            plt.setp(ax.get_xticklabels(), visible=False)
-        if perm_k is not None:
-            axes = (ax, ax_time) if ax_time is not None else (ax,)
-            draw_perm_switch(
-                fig, axes, sweep_values,
-                brute_max_K=perm_k, categorical=False,
-            )
-        _add_param_banner(fig, param_banner)
-        plt.tight_layout()
         _save(fig, save_path)
 
     # Companion boxplot figure (error + time), unless primary was already box.
@@ -3896,6 +4017,14 @@ def plot_sweep(
             param_banner=param_banner,
         )
         _save(fig_b, box_path)
+
+    # Browser-interactive Plotly twin (non-Cursor).
+    if save_path:
+        try:
+            from tests.common.export_sweep_html import maybe_export_from_plot_path
+            maybe_export_from_plot_path(save_path)
+        except Exception as exc:  # never fail a sweep on HTML export
+            print(f"  WARNING: interactive HTML export skipped ({exc})")
 
 
 # ---------------------------------------------------------------------------

@@ -1,8 +1,8 @@
 """
 tests.sweeps.sweep_noise
 ------------------------
-Sweep additive observation-noise variance for continuous→bin HMMs and plot
-total CPD recovery error vs the **clean (noiseless) HMM**.
+Sweep additive observation-noise for continuous→bin HMMs and plot total CPD
+recovery error vs the **clean (noiseless) HMM**.
 
 Generative model:
   - shared Markov chain ``(T, π)``
@@ -14,10 +14,12 @@ Generative model:
     + additive ``ε ~ N(0, σ_n²)``), then equal-width binning to alphabet D
 
 So solvers see a misspecified / corrupted observation law relative to the
-scoring HMM. At ``σ_n = 0`` the model is correctly specified.
+scoring HMM. At infinite SNR (``σ_n = 0``) the model is correctly specified.
 
-Sweep axis: ``σ_n² / σ_sig²`` from 0 to 5 (default 20 linear points), i.e.
-noise variance up to 5× the clean signal variance.
+Sweep axis (default): **SNR** ``σ_sig² / σ_n²``, log-spaced from
+``snr-min=0.5`` (noise variance = 2× signal) up to ``snr-max=4096``,
+then an explicit **clean** point with ``σ_n = 0`` (SNR = ∞).
+Equivalent NSR never exceeds 2 on the finite grid.
 
 Results are checkpointed to JSON after every trial (``--results-json``,
 default ``tests/output/data/sweeps/sweep_noise.json``).  Use ``--resume`` after a
@@ -28,10 +30,9 @@ crash, or replot without refitting::
 Usage::
 
     python -m tests.sweeps.sweep_noise
-    python -m tests.sweeps.sweep_noise --num-points 20 --runs 10 --m 1000000
+    python -m tests.sweeps.sweep_noise --snr-min 0.5 --snr-max 4096 --num-points 20
     python -m tests.sweeps.sweep_noise --include-bw --bw-runs 2 --runs 10
     python -m tests.sweeps.sweep_noise --resume
-    python -m tests.sweeps.sweep_noise --replot-from tests/output/data/sweeps/sweep_noise.json
 """
 
 from __future__ import annotations
@@ -92,20 +93,51 @@ from tests.common.sweep_common import (
 )
 from tests.common.sweep_scaling import companion_overrides
 
+PARAM_NAME = "SNR"
+PARAM_TEX = r"Signal-to-noise ratio  $\sigma_{\mathrm{sig}}^2 / \sigma_n^2$"
+
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    g = p.add_argument_group("Sweep values (provide --var-ratio-values OR a range)")
+    g = p.add_argument_group(
+        "Sweep values (provide --snr-values OR --snr-min/--snr-max; "
+        "legacy --var-ratio-* still accepted)"
+    )
+    g.add_argument(
+        "--snr-values", type=float, nargs="+", default=None,
+        help="Explicit SNR = σ_sig²/σ_n² grid.",
+    )
+    g.add_argument(
+        "--snr-min", type=float, default=None,
+        help="Minimum SNR (noisiest). Default 0.5 (= NSR 2).",
+    )
+    g.add_argument(
+        "--snr-max", type=float, default=None,
+        help="Maximum finite SNR before the clean point. Default 4096.",
+    )
+    g.add_argument(
+        "--include-clean", dest="include_clean", action="store_true",
+        default=True,
+        help="Append a true zero-noise point (σ_n=0, SNR=∞). Default: on.",
+    )
+    g.add_argument(
+        "--no-include-clean", dest="include_clean", action="store_false",
+        help="Omit the σ_n=0 clean point.",
+    )
+    # Legacy NSR CLI (converted to SNR = 1/NSR for NSR > 0).
     g.add_argument(
         "--var-ratio-values", type=float, nargs="+", default=None,
-        help="Explicit σ_n²/σ_sig² grid.",
+        help=argparse.SUPPRESS,
     )
-    g.add_argument("--var-ratio-min", type=float, default=0.0,
-                   help="Minimum noise-variance / signal-variance.")
-    g.add_argument("--var-ratio-max", type=float, default=5.0,
-                   help="Maximum noise-variance / signal-variance.")
+    g.add_argument("--var-ratio-min", type=float, default=None,
+                   help=argparse.SUPPRESS)
+    g.add_argument("--var-ratio-max", type=float, default=None,
+                   help=argparse.SUPPRESS)
     g.add_argument("--num-points", type=int, default=20)
-    g.add_argument("--scale", choices=["linear", "log"], default="linear")
+    g.add_argument(
+        "--scale", choices=["linear", "log"], default="log",
+        help="Spacing of the SNR grid (default: log).",
+    )
     p.add_argument("--n-trials", "--runs", dest="n_trials", type=int, default=SWEEP_DEFAULT_RUNS)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--D", type=int, default=30)
@@ -122,7 +154,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--tol", type=float, default=1e-15)
     p.add_argument("--seed", type=int, default=0,
                    help="Base seed; trial j uses seed+j.")
-    p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
+    p.add_argument("--plot-style", choices=["errorbar", "box"],
                    default="errorbar")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true")
@@ -131,6 +163,116 @@ def parse_args() -> argparse.Namespace:
     add_companion_scaling_cli(p)
     add_results_cli_args(p)
     return p.parse_args()
+
+
+def _resolve_snr_grid(args: argparse.Namespace) -> np.ndarray:
+    """Build ascending SNR grid from CLI (SNR-first or legacy NSR)."""
+    include_clean = bool(getattr(args, "include_clean", True))
+
+    def _maybe_append_clean(snrs: np.ndarray) -> np.ndarray:
+        if not include_clean:
+            return snrs
+        if snrs.size and np.any(np.isinf(snrs)):
+            return snrs
+        return np.concatenate([snrs.astype(float), np.array([math.inf])])
+
+    if args.snr_values is not None:
+        snrs = np.asarray(
+            resolve_sweep_values(
+                args.snr_values, lo=None, hi=None,
+                n_points=args.num_points, scale=args.scale,
+                integer=False, param_name="snr",
+            ),
+            dtype=float,
+        )
+        return _maybe_append_clean(snrs)
+
+    if args.var_ratio_values is not None:
+        nsr = np.asarray(args.var_ratio_values, dtype=float)
+        if np.any(nsr < 0):
+            raise SystemExit("Legacy --var-ratio-values must be ≥ 0.")
+        # NSR=0 → clean (∞ SNR); positive → 1/NSR.
+        snrs_list: List[float] = []
+        for r in nsr:
+            if float(r) == 0.0:
+                snrs_list.append(math.inf)
+            else:
+                snrs_list.append(1.0 / float(r))
+        # Sort finite ascending, clean last.
+        finite = sorted(s for s in snrs_list if math.isfinite(s))
+        clean = [s for s in snrs_list if not math.isfinite(s)]
+        return np.asarray(finite + clean, dtype=float)
+
+    if args.var_ratio_min is not None or args.var_ratio_max is not None:
+        nsr_lo = float(args.var_ratio_min if args.var_ratio_min is not None else 1.0 / 4096.0)
+        nsr_hi = float(args.var_ratio_max if args.var_ratio_max is not None else 2.0)
+        if nsr_lo < 0 or nsr_hi < 0:
+            raise SystemExit("Legacy --var-ratio-min/max must be ≥ 0.")
+        if nsr_lo == 0.0 or nsr_hi == 0.0:
+            # Include clean via NSR=0; build positive part from the other bound.
+            pos = max(nsr_lo, nsr_hi)
+            if pos <= 0:
+                raise SystemExit("Need a positive NSR bound together with 0.")
+            snr_min = 1.0 / pos
+            snr_max = 4096.0
+            snrs = np.asarray(
+                resolve_sweep_values(
+                    None, lo=snr_min, hi=snr_max,
+                    n_points=args.num_points, scale=args.scale,
+                    integer=False, param_name="snr",
+                ),
+                dtype=float,
+            )
+            return _maybe_append_clean(snrs)
+        snr_min = 1.0 / max(nsr_lo, nsr_hi)
+        snr_max = 1.0 / min(nsr_lo, nsr_hi)
+        snrs = np.asarray(
+            resolve_sweep_values(
+                None, lo=snr_min, hi=snr_max,
+                n_points=args.num_points, scale=args.scale,
+                integer=False, param_name="snr",
+            ),
+            dtype=float,
+        )
+        return _maybe_append_clean(snrs)
+
+    snr_min = float(args.snr_min if args.snr_min is not None else 0.5)
+    snr_max = float(args.snr_max if args.snr_max is not None else 4096.0)
+    if snr_min <= 0 or snr_max <= 0:
+        raise SystemExit("--snr-min/--snr-max must be > 0 (log axis).")
+    if snr_min > snr_max:
+        snr_min, snr_max = snr_max, snr_min
+    snrs = np.asarray(
+        resolve_sweep_values(
+            None, lo=snr_min, hi=snr_max,
+            n_points=args.num_points, scale=args.scale,
+            integer=False, param_name="snr",
+        ),
+        dtype=float,
+    )
+    return _maybe_append_clean(snrs)
+
+
+def _snr_noise_stds(snrs: np.ndarray, signal_std: float) -> np.ndarray:
+    """σ_n = σ_sig/√SNR; σ_n = 0 when SNR is infinite."""
+    out = np.zeros(len(snrs), dtype=float)
+    for i, s in enumerate(snrs):
+        sf = float(s)
+        if math.isfinite(sf) and sf > 0:
+            out[i] = float(signal_std) / math.sqrt(sf)
+        else:
+            out[i] = 0.0
+    return out
+
+
+def _fmt_snr_list(snrs) -> List[str]:
+    out = []
+    for v in snrs:
+        if not math.isfinite(float(v)):
+            out.append("∞")
+        else:
+            out.append(str(round(float(v), 6)))
+    return out
 
 
 def make_noise_problem(
@@ -192,7 +334,7 @@ def make_noise_problem(
 
 
 def run_noise_sweep(
-    var_ratios: np.ndarray,
+    snrs: np.ndarray,
     noise_stds: np.ndarray,
     *,
     n_trials: int,
@@ -219,7 +361,7 @@ def run_noise_sweep(
     plot: Optional[dict] = None,
 ):
     methods = with_optional_bw(active_cp_methods(), include_bw)
-    values = [float(v) for v in var_ratios]
+    values = [float(v) for v in snrs]
     bw_runs_eff = n_trials if bw_runs is None else max(0, min(int(bw_runs), n_trials))
     raw, raw_time, n_skipped, problem_seeds, methods = try_resume_raw(
         results_path, sweep_values=values, methods=methods, resume=resume,
@@ -240,12 +382,21 @@ def run_noise_sweep(
     meta_out.setdefault("n_trials", n_trials)
     meta_out.setdefault("seed0", seed0)
     meta_out.setdefault("noise_stds", [float(s) for s in noise_stds])
+    meta_out["snrs"] = [
+        "inf" if not math.isfinite(float(s)) else float(s) for s in values
+    ]
+    meta_out["nsr"] = [
+        0.0 if not math.isfinite(float(s)) else float(1.0 / float(s))
+        for s in values
+    ]
+    meta_out["include_clean"] = any(not math.isfinite(float(s)) for s in values)
     meta_out.setdefault("init_seed_policy", "same_as_problem")
     meta_out.setdefault("max_iter", max_iter)
     meta_out.setdefault("tol", tol)
     meta_out.setdefault("hard_lambda_T", hard_lambda_T)
     # Protocol: score vs clean (noiseless) O; data use σ_eff = √(σ_sig²+σ_n²).
     meta_out["score_target"] = "clean_O"
+    meta_out["axis"] = "snr"
     meta_out["include_bw"] = bool(include_bw)
     meta_out["bw_runs"] = int(bw_runs_eff)
     meta_out["bw_max_iter"] = int(bw_max_iter)
@@ -265,12 +416,12 @@ def run_noise_sweep(
     if include_bw:
         noise_stds_list = list(meta_out.get("noise_stds") or [])
 
-        def _noise_problem_cfg(_i: int, ratio: float) -> dict:
+        def _noise_problem_cfg(_i: int, snr: float) -> dict:
             cfg = dict(base_problem)
             cfg["noise_std"] = float(noise_stds_list[_i]) if _i < len(noise_stds_list) else 0.0
             cfg.update(
                 companion_overrides(
-                    "var_ratio", ratio, base_problem, profile=companion_scaling,
+                    "snr", snr, base_problem, profile=companion_scaling,
                 )
             )
             return cfg
@@ -293,7 +444,7 @@ def run_noise_sweep(
             bw_max_samples=bw_max_samples,
             results_path=results_path,
             sweep_name="noise",
-            param_name="σ_n²/σ_sig²",
+            param_name=PARAM_NAME,
             meta_out=meta_out,
             plot=plot,
             make_problem_fn=_make_noise_problem,
@@ -305,7 +456,7 @@ def run_noise_sweep(
     total = len(values) * n_trials
     bar = tqdm(
         total=total,
-        desc="sweep[noise_var_ratio]",
+        desc="sweep[snr]",
         unit="trial",
         disable=not show_progress,
         leave=True,
@@ -313,11 +464,11 @@ def run_noise_sweep(
     )
     done = n_skipped
 
-    for i, (ratio, noise_std) in enumerate(zip(var_ratios, noise_stds)):
+    for i, (snr, noise_std) in enumerate(zip(snrs, noise_stds)):
         cfg = dict(base_problem)
         cfg.update(
             companion_overrides(
-                "var_ratio", float(ratio), base_problem, profile=companion_scaling,
+                "snr", float(snr), base_problem, profile=companion_scaling,
             )
         )
         effective_m = int(cfg["m"])
@@ -360,13 +511,16 @@ def run_noise_sweep(
             trial_scores = {tr.method: float(tr.total_err) for tr in trials}
             eta_s = duration_s * (total - done)
             _log_trial_line(
-                sweep_name="σ_n²/σ_sig²", value=ratio, trial_idx=j,
+                sweep_name=PARAM_NAME,
+                value=("inf" if not math.isfinite(float(snr)) else snr),
+                trial_idx=j,
                 n_trials=n_trials, done=done, total=total,
                 trial_scores=trial_scores, methods=methods,
                 duration_s=duration_s, eta_s=eta_s,
             )
+            snr_tag = "∞" if not math.isfinite(float(snr)) else f"{snr:g}"
             bar.set_postfix_str(
-                f"σ_n²/σ_sig²={ratio:g}  dt={duration_s:.0f}s  "
+                f"SNR={snr_tag}  dt={duration_s:.0f}s  "
                 + "  ".join(f"{m[0]}={trial_scores[m]:.3f}" for m in methods
                             if m in trial_scores),
                 refresh=False,
@@ -377,12 +531,15 @@ def run_noise_sweep(
                 fits_dir = fits_dir_for_results_json(results_path)
                 for tr in trials:
                     save_trial_fit_artifact(
-                        fits_dir, i, j, tr, sweep_value=ratio,
+                        fits_dir, i, j, tr,
+                        sweep_value=(
+                            "inf" if not math.isfinite(float(snr)) else float(snr)
+                        ),
                     )
                 save_sweep_results(
                     results_path,
                     sweep_name="noise",
-                    param_name="σ_n²/σ_sig²",
+                    param_name=PARAM_NAME,
                     sweep_values=values,
                     methods=methods,
                     raw=raw,
@@ -401,7 +558,7 @@ def run_noise_sweep(
         save_sweep_results(
             results_path,
             sweep_name="noise",
-            param_name="σ_n²/σ_sig²",
+            param_name=PARAM_NAME,
             sweep_values=values,
             methods=methods,
             raw=raw,
@@ -438,10 +595,9 @@ def main() -> None:
         else "sweep_noise.pdf"
     )
     fig_path = os.path.join(plot_dir, fig_name)
-    scaled_note = ", scaled m" if args.companion_scaling == "scaled" else ""
     plot_cfg = dict(
-        xlabel=r"Noise / signal variance ratio  $\sigma_n^2 / \sigma_{\mathrm{sig}}^2$",
-        title="HMM error vs additive noise variance",
+        xlabel=PARAM_TEX,
+        title="HMM error vs signal-to-noise ratio",
         save_path=fig_path,
         log_x=(args.scale == "log"),
         log_y=True,
@@ -450,7 +606,7 @@ def main() -> None:
 
     if args.replot_from:
         values, summary, _payload = load_sweep_results(args.replot_from)
-        print_sweep_table("σ_n²/σ_sig²", values, summary)
+        print_sweep_table(PARAM_NAME, values, summary)
         if not args.no_plot:
             plot_sweep(
                 values, summary,
@@ -463,36 +619,27 @@ def main() -> None:
             )
         return
 
-    var_ratios = np.asarray(
-        resolve_sweep_values(
-            args.var_ratio_values,
-            lo=args.var_ratio_min,
-            hi=args.var_ratio_max,
-            n_points=args.num_points,
-            scale=args.scale,
-            integer=False,
-            param_name="var_ratio",
-        ),
-        dtype=float,
-    )
-    signal_var = float(args.signal_std) ** 2
-    noise_stds = np.sqrt(np.maximum(var_ratios, 0.0) * signal_var)
+    snrs = _resolve_snr_grid(args)
+    noise_stds = _snr_noise_stds(snrs, float(args.signal_std))
+    nsr = np.array([
+        0.0 if not math.isfinite(float(s)) else 1.0 / float(s) for s in snrs
+    ])
 
     print(
-        f"Sweeping noise variance ratio σ_n²/σ_sig² over "
-        f"{[round(float(v), 6) for v in var_ratios]} "
-        f"(σ_sig={args.signal_std:g}, "
+        f"Sweeping SNR = σ_sig²/σ_n² over {_fmt_snr_list(snrs)} "
+        f"(NSR={[round(float(v), 6) for v in nsr]}, "
+        f"σ_sig={args.signal_std:g}, "
         f"σ_n={[float(s) for s in np.round(noise_stds, 5)]})"
     )
     print(
         f"(K={args.K}, D={args.D}, N={args.N}, m={args.m}, "
-        f"eps={args.epsilon}, runs={args.n_trials})"
+        f"eps={args.epsilon}, runs={args.n_trials}, scale={args.scale})"
     )
     print(f"Results JSON: {results_path}"
           + ("  (--resume)" if args.resume else ""))
 
     values, summary = run_noise_sweep(
-        var_ratios, noise_stds,
+        snrs, noise_stds,
         n_trials=args.n_trials,
         K=args.K, D=args.D, N=args.N, m=args.m,
         epsilon=args.epsilon, signal_std=args.signal_std,
@@ -507,7 +654,7 @@ def main() -> None:
         **companion_scaling_kwargs_from_args(args),
     )
     print()
-    print_sweep_table("σ_n²/σ_sig²", values, summary)
+    print_sweep_table(PARAM_NAME, values, summary)
 
     if not args.no_plot:
         plot_sweep(

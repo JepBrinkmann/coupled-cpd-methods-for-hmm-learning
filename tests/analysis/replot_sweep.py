@@ -7,7 +7,7 @@ Usage::
 
     python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json
     python -m tests.analysis.replot_sweep tests/output/data/sweeps/sweep_noise.json \\
-        --style band --output tests/output/plots/sweeps/sweep_noise_band.pdf
+        --style errorbar --output tests/output/plots/sweeps/sweep_noise.pdf
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("results_json", type=str, help="Path to sweep_*.json")
     p.add_argument(
-        "--style", choices=["errorbar", "band", "box", "both"], default=None,
+        "--style", choices=["errorbar", "box"], default=None,
         help="Override plot style stored in the JSON (default: JSON or errorbar).",
     )
     p.add_argument(

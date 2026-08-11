@@ -53,9 +53,17 @@ def scaled_m_for_noise_ratio(
     var_ratio: float,
     m_ref: int = REF_M,
 ) -> int:
-    """Higher noise → more samples so empirical JPTs stay usable."""
+    """Higher noise (NSR) → more samples so empirical JPTs stay usable."""
     r = max(0.0, float(var_ratio))
     return _clamp_m(int(round(m_ref * (1.0 + r))))
+
+
+def scaled_m_for_snr(snr: float, m_ref: int = REF_M) -> int:
+    """SNR companion: ``m ~ m_ref * (1 + 1/SNR)`` (= NSR scaling)."""
+    s = float(snr)
+    if not math.isfinite(s) or s <= 0:
+        return _clamp_m(int(m_ref))
+    return scaled_m_for_noise_ratio(1.0 / s, m_ref)
 
 
 def scaled_m_for_K(K: int, m_ref: int = REF_M, k_ref: int = REF_K) -> int:
@@ -103,6 +111,8 @@ def companion_overrides(
         return {}
     if override_param in ("var_ratio", "noise", "noise_var_ratio"):
         return {"m": scaled_m_for_noise_ratio(float(value), m_ref)}
+    if override_param in ("snr", "SNR"):
+        return {"m": scaled_m_for_snr(float(value), m_ref)}
     return {}
 
 

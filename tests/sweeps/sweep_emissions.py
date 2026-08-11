@@ -66,10 +66,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--emission-spread", type=float, default=2.0)
     p.add_argument("--max-iter", type=int, default=1000)
     p.add_argument("--tol", type=float, default=1e-15)
-    p.add_argument("--plot-style", choices=["errorbar", "band", "box", "both"],
+    p.add_argument("--plot-style", choices=["errorbar", "box"],
                    default="errorbar",
-                   help="band = GP-style median + IQR + 10-90 band, "
-                        "box = box plots per method, both = band primary + companion *_box.pdf.")
+                   help="errorbar = mean ± std (default); box = clustered box plots. Companion *_box.pdf is written automatically.")
     p.add_argument("--no-plot", action="store_true")
     p.add_argument("--no-progress", action="store_true",
                    help="Disable the tqdm progress bar.")
