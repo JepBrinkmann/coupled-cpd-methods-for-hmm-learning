@@ -6,8 +6,9 @@ Interactive docs for **hmm_lib**. Static math twin: [`docs/`](../docs/README.md)
 notebooks/
   00–03 …                 Main pipeline (read in order)
   experiments/            Leftover questions / side studies
-  gallery/fit_vs_truth/   Single-run comparison PNGs (reference only)
-  TODO.md                 Missing experiment stories
+  gallery/fit_vs_truth/          Single-run comparison PNGs (reference only)
+  gallery/error_score_ranges/    What C_total = 0.01…2 looks like on heatmaps
+  TODO.md                        Missing experiment stories
 ```
 
 Heavy fits: `tests/sweeps/`, `tests/demos/`, `tests/overnight/run_overnight.sh`.
@@ -24,6 +25,8 @@ Notebooks prefer cached JSON / PNG (`RUN_MINI = False` by default).
 
 Fit-vs-truth heatmaps are **not** in the pipeline — see
 [`gallery/fit_vs_truth/`](gallery/fit_vs_truth/README.md).
+Visual ruler for paper \(C_{\mathrm{total}}\):
+[`gallery/error_score_ranges/`](gallery/error_score_ranges/README.md).
 
 ## Experiments
 
