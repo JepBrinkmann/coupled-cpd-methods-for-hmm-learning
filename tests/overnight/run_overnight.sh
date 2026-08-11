@@ -89,8 +89,8 @@ if [[ -z "${PYTHON:-}" ]]; then
   fi
 fi
 
-# --- Promising panel (combo stability 2026-08-05) -------------------------
-export THESIS_CP_METHODS="${THESIS_CP_METHODS:-Uncoupled,1a,1b,1h,2b,2h,3b,3h}"
+# --- Promising panel (competitive overnight / taxonomy v2) ----------------
+export THESIS_CP_METHODS="${THESIS_CP_METHODS:-Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h}"
 
 RUNS="${RUNS:-20}"
 M="${M:-1000000}"
@@ -118,15 +118,12 @@ if [[ "$INCLUDE_BW" == "1" ]]; then
 fi
 
 # Job registry: id|phase|description
+# Order = run order. Finish incomplete states (+ scaled) after other fixed-budget axes.
 JOBS=(
-  "states|1|K=2..9 isolated (D=30 fixed — overlap at high K)"
-  "states_scaled|1|K=2..9 with D≥5K and m scaled"
   "emissions|1|D=10..150 isolated (m fixed — sparse JPT at high D)"
-  "emissions_scaled|1|D=10..150 with m∝D³"
   "epsilon|1|ε log grid"
   "emission_spread|1|spread 0.5..2.5"
-  "noise|1|σ_n²/σ_sig² ∈ [0,5] isolated"
-  "noise_scaled|1|σ_n²/σ_sig² with m∝(1+ratio)"
+  "noise|1|SNR log [0.5,4096] + clean σ_n=0 (NSR≤2)"
   "lambda_T|1|legacy PINV_BCD λ_T (SKIP_LEGACY_BCD)"
   "samples|2|m log grid to 1e7"
   "channels|2|N log grid to 200"
@@ -134,6 +131,10 @@ JOBS=(
   "spread_lambda|2|legacy PINV λ curves (SKIP_LEGACY_BCD)"
   "spread_lambda_structured|2|legacy Structured λ (SKIP_LEGACY_BCD)"
   "alpha_lambda_structured|2|Structured α×λ heatmap (SKIP_LEGACY_BCD)"
+  "noise_scaled|1|SNR log grid with m∝(1+1/SNR) — late"
+  "states|1|K=2..9 isolated (resume: finish K=9 / BW) — late"
+  "states_scaled|1|K=2..9 with D≥5K and m scaled — last"
+  "emissions_scaled|1|D=10..150 with m∝D³ — last"
 )
 
 job_field() {
@@ -269,32 +270,12 @@ echo "INCLUDE_BW=$INCLUDE_BW  BW_RUNS=$BW_RUNS  BW_MAX_SAMPLES=$BW_MAX_SAMPLES  
 echo "SKIP_SCALED=$SKIP_SCALED  SKIP_LEGACY_BCD=$SKIP_LEGACY_BCD"
 echo "PHASE=${PHASE:-all}  ONLY=${ONLY:-all}"
 
-# --- Phase 1 ----------------------------------------------------------------
-
-maybe_step states 1 "sweep_states (isolated)" \
-  "$PYTHON" -m tests.sweeps.sweep_states \
-    --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
-
-maybe_step states_scaled 1 "sweep_states (scaled D,m companions)" \
-  "$PYTHON" -m tests.sweeps.sweep_states \
-    --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --companion-scaling scaled \
-    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+# --- Phase 1 (states deferred: already mostly done; finish K=9 late) --------
 
 maybe_step emissions 1 "sweep_emissions (isolated)" \
   "$PYTHON" -m tests.sweeps.sweep_emissions \
     --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
-
-maybe_step emissions_scaled 1 "sweep_emissions (scaled m∝D³)" \
-  "$PYTHON" -m tests.sweeps.sweep_emissions \
-    --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
-    --companion-scaling scaled \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step epsilon 1 "sweep_epsilon" \
@@ -308,16 +289,11 @@ maybe_step emission_spread 1 "sweep_emission_spread" \
     --spread-min 0.5 --spread-max 2.5 --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step noise 1 "sweep_noise (isolated)" \
+maybe_step noise 1 "sweep_noise (SNR, log, +clean)" \
   "$PYTHON" -m tests.sweeps.sweep_noise \
-    --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
+    --snr-min 0.5 --snr-max 4096 --num-points 20 --scale log --include-clean \
+    --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
-
-maybe_step noise_scaled 1 "sweep_noise (scaled m)" \
-  "$PYTHON" -m tests.sweeps.sweep_noise \
-    --var-ratio-min 0 --var-ratio-max 5 --num-points 20 --runs "$RUNS" --m "$M" \
-    --epsilon "$EPSILON" --companion-scaling scaled \
-    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 maybe_step lambda_T 1 "sweep_lambda_T (legacy BCD)" \
   "$PYTHON" -m tests.sweeps.sweep_lambda_T \
@@ -333,9 +309,12 @@ maybe_step samples 2 "sweep_samples (m up to 1e7)" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
-maybe_step channels 2 "sweep_channels (N up to 200)" \
+# Truncated at N=97 (was log grid to 200). N=123/157/200 dropped — too slow
+# at m=1e6; resume JSON must match this exact --N-values list.
+maybe_step channels 2 "sweep_channels (N up to 97)" \
   "$PYTHON" -m tests.sweeps.sweep_channels \
-    --N-min 2 --N-max 200 --num-points 20 --scale log --runs "$RUNS" --m "$M" \
+    --N-values 2 3 4 5 7 9 11 14 18 23 29 37 47 60 76 97 \
+    --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
     --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
@@ -361,6 +340,35 @@ maybe_step alpha_lambda_structured 2 "sweep_alpha_lambda_structured" \
     --num-points 20 --runs "$RUNS" --m "$M" \
     --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
     --max-iter "$MAX_ITER" --no-progress
+
+# --- Late: scaled + finish states (K=9 gaps / BW resume) --------------------
+
+maybe_step noise_scaled 1 "sweep_noise (SNR scaled m, +clean)" \
+  "$PYTHON" -m tests.sweeps.sweep_noise \
+    --snr-min 0.5 --snr-max 4096 --num-points 20 --scale log --include-clean \
+    --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --companion-scaling scaled \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step states 1 "sweep_states (isolated; resume)" \
+  "$PYTHON" -m tests.sweeps.sweep_states \
+    --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step states_scaled 1 "sweep_states (scaled D,m companions)" \
+  "$PYTHON" -m tests.sweeps.sweep_states \
+    --K-values 2 3 4 5 6 7 8 9 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --companion-scaling scaled \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
+
+maybe_step emissions_scaled 1 "sweep_emissions (scaled m∝D³)" \
+  "$PYTHON" -m tests.sweeps.sweep_emissions \
+    --D-min 10 --D-max 150 --num-points 20 --runs "$RUNS" --m "$M" \
+    --epsilon "$EPSILON" --emission-spread "$EMISSION_SPREAD" \
+    --companion-scaling scaled \
+    --max-iter "$MAX_ITER" --resume --no-progress "${BW_ARGS[@]}"
 
 echo ""
 echo "================================================================"

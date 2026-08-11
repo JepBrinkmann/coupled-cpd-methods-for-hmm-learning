@@ -35,7 +35,7 @@ MEMORY_MAX=7G
 
 systemd-run --user --unit=thesis-weekend \
   --property=MemoryMax=${MEMORY_MAX} \
-  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h \
+  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h \
   --setenv=INCLUDE_BW=1 \
   --setenv=BW_RUNS=3 \
   --setenv=BW_MAX_TRIAL_SEC=300 \
@@ -46,7 +46,7 @@ systemd-run --user --unit=thesis-weekend \
   --setenv=MKL_NUM_THREADS=4 \
   --setenv=NUMEXPR_NUM_THREADS=4 \
   --setenv=MALLOC_ARENA_MAX=2 \
-  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/overnight/run_overnight.sh --only states,states_scaled,emissions,emissions_scaled,epsilon,emission_spread,noise,noise_scaled,samples,channels >> tests/output/data/overnight/weekend.log 2>&1'
+  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/overnight/run_overnight.sh --only emissions,epsilon,emission_spread,noise,samples,channels,noise_scaled,states,states_scaled,emissions_scaled >> tests/output/data/overnight/weekend.log 2>&1'
 ```
 
 ### Memory knobs
@@ -105,7 +105,7 @@ Existing `tests/output/data/sweeps/sweep_*.json` are loaded; finished
 MEMORY_MAX=7G
 systemd-run --user --unit=thesis-weekend \
   --property=MemoryMax=${MEMORY_MAX} \
-  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2h,3b,3h \
+  --setenv=THESIS_CP_METHODS=Uncoupled,1a,1b,1h,2b,2d,3b,3h,4b,4h \
   --setenv=INCLUDE_BW=1 \
   --setenv=BW_RUNS=3 \
   --setenv=BW_MAX_TRIAL_SEC=300 \
@@ -116,7 +116,7 @@ systemd-run --user --unit=thesis-weekend \
   --setenv=MKL_NUM_THREADS=4 \
   --setenv=NUMEXPR_NUM_THREADS=4 \
   --setenv=MALLOC_ARENA_MAX=2 \
-  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/overnight/run_overnight.sh --only states,states_scaled,emissions,emissions_scaled,epsilon,emission_spread,noise,noise_scaled,samples,channels >> tests/output/data/overnight/weekend.log 2>&1'
+  bash -lc 'cd /home/tective/Desktop/Thesis && exec bash tests/overnight/run_overnight.sh --only emissions,epsilon,emission_spread,noise,samples,channels,noise_scaled,states,states_scaled,emissions_scaled >> tests/output/data/overnight/weekend.log 2>&1'
 ```
 
 If systemd says the unit still exists:
@@ -154,21 +154,21 @@ tail -F "$(ls -t tests/output/data/overnight/run_*.log | head -1)"
 
 | Phase | Job id | Notes |
 |-------|--------|--------|
-| 1 | `states` | \(K=2..9\), **isolated** (`D=30` — overlap at high \(K\)) |
-| 1 | `states_scaled` | same \(K\) grid with \(D\ge 5K\), \(m\propto K\) |
-| 1 | `emissions` | \(D\) grid → 150, **isolated** (sparse JPT at high \(D\)) |
-| 1 | `emissions_scaled` | same \(D\) grid with \(m\propto D^3\) |
+| 1 | `emissions` | \(D\) grid → 150, **isolated** = fixed \(m\) (sparse JPT at high \(D\)) |
 | 1 | `epsilon` | Dirichlet \(\varepsilon\) |
 | 1 | `emission_spread` | emission width |
-| 1 | `noise` | \(\sigma_n^2/\sigma_{\mathrm{sig}}^2\) isolated |
-| 1 | `noise_scaled` | same noise grid with \(m \propto (1+\text{ratio})\) |
+| 1 | `noise` | SNR log \([0.5,4096]\) + clean \(\sigma_n=0\); NSR \(\le 2\) |
 | 1 | `lambda_T` | legacy PINV_BCD (skipped when `SKIP_LEGACY_BCD=1`) |
 | 2 | `samples` | \(m\) up to \(10^7\) |
-| 2 | `channels` | \(N\) up to 200 — **slow** (\(N\times m\) sampling) |
+| 2 | `channels` | \(N\) up to 97 (truncated; was 200) — **slow** (\(N\times m\) sampling) |
 | 2 | `hard_variants` | legacy BCD (skipped when `SKIP_LEGACY_BCD=1`) |
 | 2 | `spread_lambda` | legacy PINV \(\lambda_T\) curves |
 | 2 | `spread_lambda_structured` | legacy Structured \(\lambda_T\) curves |
 | 2 | `alpha_lambda_structured` | \(\alpha\times\lambda\) heatmap (**no BW**) |
+| late | `noise_scaled` | same SNR grid with \(m \propto (1+1/\mathrm{SNR})\) |
+| late | `states` | \(K=2..9\) isolated resume (finish \(K=9\) gaps; BW already mostly done) |
+| last | `states_scaled` | same \(K\) grid with \(D\ge 5K\), \(m\propto K\) |
+| last | `emissions_scaled` | same \(D\) grid with \(m\propto D^3\) |
 
 Defaults in the weekend recipe: `THESIS_CP_METHODS` promising panel,
 `RUNS=20`, `M=1e6`, `INCLUDE_BW=1`, `BW_RUNS=3`, `BW_MAX_SAMPLES=500000`,

@@ -231,10 +231,10 @@ STANDALONE_METHODS: Tuple[str, ...] = (
     "ST_decode",
 )
 
-# Axis-sweep panel from combo_stability screen (2026-08-05).
+# Axis-sweep / overnight competitive panel (taxonomy v2).
 # ``1a`` is still auto-injected when missing.
 PROMISING_CP_METHOD_IDS: Tuple[str, ...] = (
-    "Uncoupled", "1a", "1b", "1h", "2b", "2h", "3b", "3h",
+    "Uncoupled", "1a", "1b", "1h", "2b", "2d", "3b", "3h", "4b", "4h",
 )
 
 HARD_VARIANT_IDS: Tuple[str, ...] = (
